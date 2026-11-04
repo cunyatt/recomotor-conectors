@@ -906,6 +906,146 @@ def mutar_commande_para_envio(commande_root: ET.Element, *,
     return root
 
 
+# --- «Para preparar» → Preparado / Cancelado ---------------------------------
+#
+# Captura real 04/11/2026 (mitmproxy sobre Opisto Connect; pedidos 32676889
+# → Preparado y 32678723 → Cancelado, ambos en la pestaña «Para preparar»,
+# EtatPreparation=1, StatutLivraison=ToPrepare). Opisto Connect NO usa la
+# API REST: reenvía el Commande completo con AlterCommande. Diferencias con
+# el GetCommandesByIdVerrou, campo a campo:
+#   Cancelado: StatutLivraison ToPrepare→Canceled, + FraisContreRemb.
+#   Preparado: StatutLivraison ToPrepare→Prepared, + FraisContreRemb,
+#              + MailPret=true, + Expeditions con UNA CommandeExpedition vacía
+#              (4 huecos, el resto i:nil; _size 1). Antes manda el email
+#              SendMailJetEtatColis «est maintenant prête…».
+# El resto de diferencias (milisegundos de DateCreation, Emplacement
+# traducido, Remboursable omitido) son de cómo serializa el cliente.
+
+ETAT_PARA_PREPARAR = 1
+STATUT_LIVRAISON_PARA_PREPARAR = "ToPrepare"
+ESTADO_PREPARADO = "Prepared"
+ESTADO_CANCELADO = "Canceled"
+# Idioma del texto del email capturado (francés): Client.LanguageId = 1.
+IDIOMA_EMAIL_PREPARADO = 1
+TEXTO_EMAIL_PREPARADO = " est maintenant prête, elle sera envoyée prochainement.\n"
+
+
+class PedidoNoParaPrepararError(RuntimeError):
+    """El pedido ya no está en «Para preparar» (StatutLivraison != ToPrepare)."""
+
+
+def listar_para_preparar(sesion: SesionOpisto, cli: httpx.Client,
+                         casse_id: int) -> list[PedidoLigero]:
+    """Pestaña «Para preparar» (EtatPreparation=1; búsqueda de solo lectura)."""
+    return [p for p in listar_pedidos(sesion, cli, casse_id, etat_preparacion=ETAT_PARA_PREPARAR)
+            if p.statut_livraison == STATUT_LIVRAISON_PARA_PREPARAR]
+
+
+def statut_livraison(root: ET.Element) -> str:
+    return _texto(_hijo(root, "StatutLivraison"))
+
+
+def _poner(root: ET.Element, nombre: str, valor: str) -> None:
+    el = _hijo(root, nombre)
+    if el is None:
+        el = ET.Element(_clark(nombre))
+        _insertar_en_orden_alfabetico(root, el)
+    el.text = valor
+
+
+def _anadir_expedicion_vacia(root: ET.Element) -> None:
+    expediciones = _hijo(root, "Expeditions")
+    items_wrap = _hijo(expediciones, "items") if expediciones is not None else None
+    items_el = _hijo(items_wrap, "_items") if items_wrap is not None else None
+    if items_el is None:
+        raise AlterCommandeInseguroError("No se encontró Expeditions.items._items en el pedido.")
+    reales = [h for h in items_el if h.get(f"{{{_NS_XSI}}}nil") != "true"]
+    if reales:
+        return  # ya tiene expedición: no se añade otra
+    items_el.clear()
+    items_el.set(f"{{{_NS_Z}}}Size", "4")
+    vacia = ET.SubElement(items_el, _clark("CommandeExpedition"))
+    vacia.set(f"{{{_NS_Z}}}Id", str(_SENTINEL + 10))
+    for _ in range(3):
+        ET.SubElement(items_el, _clark("CommandeExpedition")).set(f"{{{_NS_XSI}}}nil", "true")
+    size_el, version_el = _hijo(items_wrap, "_size"), _hijo(items_wrap, "_version")
+    if size_el is not None:
+        size_el.text = "1"
+    if version_el is not None:
+        try:
+            version_el.text = str(int((version_el.text or "0").strip()) + 1)
+        except ValueError:
+            version_el.text = "1"
+
+
+def mutar_commande_estado_preparacion(commande_root: ET.Element, nuevo: str) -> ET.Element:
+    """Copia del Commande con el cambio de la captura real (ver arriba).
+    Solo desde ToPrepare: si el pedido ya cambió, PedidoNoParaPrepararError."""
+    if nuevo not in (ESTADO_PREPARADO, ESTADO_CANCELADO):
+        raise ValueError(nuevo)
+    root = copy.deepcopy(commande_root)
+    actual = statut_livraison(root)
+    if actual != STATUT_LIVRAISON_PARA_PREPARAR:
+        raise PedidoNoParaPrepararError(
+            f"El pedido tiene StatutLivraison={actual!r}, no «Para preparar»: no se toca.")
+    if _hijo(root, "FraisContreRemb") is None:
+        valor = _valor_frais_contre_remb(root)
+        if not valor:
+            raise AlterCommandeInseguroError(
+                "No se encontró Casse.FraisContreRemboursement en ninguna pieza del pedido.")
+        _poner(root, "FraisContreRemb", valor)
+    _poner(root, "StatutLivraison", nuevo)
+    if nuevo == ESTADO_PREPARADO:
+        _poner(root, "MailPret", "true")
+        _anadir_expedicion_vacia(root)
+    return root
+
+
+def datos_email_preparado(root: ET.Element) -> dict:
+    """Email, nombre («Titre Nom Prenom» del Client), fecha del pedido
+    (dd/mm/aaaa) e idioma del cliente, como en la captura real."""
+    client = _hijo(root, "Client")
+    nombre = " ".join(x for x in (_texto(_hijo(client, "Titre")), _texto(_hijo(client, "Nom")),
+                                  _texto(_hijo(client, "Prenom"))) if x)
+    fecha = _texto(_hijo(root, "DateCreation"))
+    try:
+        fecha = datetime.fromisoformat(fecha.split(".")[0]).strftime("%d/%m/%Y")
+    except ValueError:
+        pass
+    try:
+        idioma = int(_texto(_hijo(client, "LanguageId")) or 0)
+    except ValueError:
+        idioma = 0
+    return {"email": _texto(_hijo(client, "Mail")), "nombre": nombre, "fecha": fecha,
+            "idioma": idioma}
+
+
+def _xml_argumentos_email_preparado(email: str, nombre: str, order_id: int, fecha: str,
+                                    idioma: int) -> str:
+    """Los 12 argumentos tal cual la captura (los nulos con z:Ref a la cadena vacía)."""
+    nulo = '<a:anyType z:Ref="8" i:nil="true"/>'
+    return (_arg_string(email, 3) + _arg_string(nombre, 4) + _arg_int32(order_id, 5)
+            + _arg_string(fecha, 6) + _arg_string(TEXTO_EMAIL_PREPARADO, 7)
+            + '<a:anyType z:Id="8" z:Type="System.String" z:Assembly="0"/>'
+            + nulo + nulo + _arg_bool(False, 9) + _arg_bool(True, 10) + nulo
+            + _arg_int32(idioma, 11))
+
+
+def enviar_email_preparado(sesion: SesionOpisto, cli: httpx.Client, root: ET.Element,
+                           order_id: int) -> None:
+    """``SendMailJetEtatColis`` «su pedido está preparado». Solo hay captura del
+    texto en francés (LanguageId 1): con otro idioma no se manda nada."""
+    d = datos_email_preparado(root)
+    if d["idioma"] != IDIOMA_EMAIL_PREPARADO or not d["email"]:
+        raise ValueError(f"Sin email capturado para el idioma {d['idioma']}")
+    argumento = _xml_argumentos_email_preparado(d["email"], d["nombre"], order_id,
+                                                d["fecha"], d["idioma"])
+    cuerpo = _xml_envoltorio("SendMailJetEtatColis", argumento, operation_id=12,
+                             argument_count=12)
+    sesion.llamar(cli, "SendMailJetEtatColis", cuerpo)
+
+
+
 def construir_peticion_alter_commande(commande_mutado: ET.Element) -> bytes:
     """Envuelve el Commande ya mutado en el sobre MainServiceRequest/
     Arguments/OperationName=AlterCommande — ver docstring del módulo
