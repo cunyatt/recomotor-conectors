@@ -27,6 +27,7 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from email.message import EmailMessage
+from email.utils import parseaddr
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -246,6 +247,23 @@ class SesionGmail:
             if alias.get("isPrimary"):
                 return str(alias.get("signature") or "")
         return ""
+
+    def remitentes_hilo(self, cli: httpx.Client, thread_id: str) -> list[tuple[str, int]]:
+        """[(remitente en minúsculas, internalDate en ms)] de cada mensaje del hilo."""
+        datos = self._pedir(cli, "GET", f"/threads/{thread_id}",
+                            params=[("format", "metadata"), ("metadataHeaders", "From")])
+        salida = []
+        for m in datos.get("messages") or []:
+            cabeceras = (m.get("payload") or {}).get("headers") or []
+            remitente = next((h.get("value", "") for h in cabeceras
+                              if str(h.get("name", "")).lower() == "from"), "")
+            salida.append((parseaddr(remitente)[1].lower(), int(m.get("internalDate") or 0)))
+        return salida
+
+    def hay_mensajes(self, cli: httpx.Client, consulta: str) -> bool:
+        """¿Algún mensaje que cumpla la búsqueda de Gmail (``q``)?"""
+        datos = self._pedir(cli, "GET", "/messages", params={"q": consulta, "maxResults": "1"})
+        return bool(datos.get("messages"))
 
     # --- Escritura ----------------------------------------------------------
     def marcar_leido(self, cli: httpx.Client, mensaje_id: str) -> None:
