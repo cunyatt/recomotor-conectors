@@ -79,6 +79,14 @@ def _guardar_token(datos: dict) -> None:
     (appdata_dir() / FICHERO_TOKEN).write_text(json.dumps(datos), encoding="utf-8")
 
 
+def comprobar_cuenta(correo: str) -> None:
+    """Solo vale la cuenta de trabajo: si se entra con otra (p. ej. la
+    personal) no se guarda nada."""
+    if correo.strip().lower() != CUENTA:
+        raise GmailSinAutorizarError(
+            f"Has entrado con {correo or 'otra cuenta'}; tiene que ser {CUENTA}.")
+
+
 def autorizado() -> bool:
     return bool(leer_json(appdata_dir() / FICHERO_TOKEN).get("refresh_token"))
 
@@ -143,7 +151,8 @@ def autorizar(abrir: Callable[[str], object] = webbrowser.open, espera: float = 
             raise GmailSinAutorizarError(f"Google no ha devuelto el permiso (HTTP {r.status_code}).")
         sesion = SesionGmail(cliente, datos["refresh_token"])
         sesion._guardar_acceso(datos)
-        correo = sesion.perfil(cli).get("emailAddress", "")
+        correo = str(sesion.perfil(cli).get("emailAddress", "")).lower()
+    comprobar_cuenta(correo)
     _guardar_token({"refresh_token": datos["refresh_token"], "email": correo})
     return correo
 
