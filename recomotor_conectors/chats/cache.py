@@ -59,7 +59,8 @@ def _msg(d: dict) -> Mensaje | None:
                 for a in d.get("adjuntos") or [] if isinstance(a, dict) and a.get("url")]
     return Mensaje(id_externo=str(d["id_externo"]), direccion=str(d.get("direccion") or ""),
                    texto=str(d.get("texto") or ""), fecha=fecha, autor=str(d.get("autor") or ""),
-                   adjuntos=adjuntos)
+                   adjuntos=adjuntos, traduccion=str(d.get("traduccion") or ""),
+                   idioma=str(d.get("idioma") or ""))
 
 
 class CacheChats:

@@ -75,6 +75,10 @@ class Mensaje:
     autor: str = ""           # nombre de quien lo escribió, si la plataforma lo da
     original: dict[str, Any] = field(default_factory=dict, repr=False)
     adjuntos: list[Adjunto] = field(default_factory=list)
+    # Entrante: traducción al castellano. Saliente: lo que escribimos en castellano
+    # (el texto es la versión enviada al cliente).
+    traduccion: str = ""
+    idioma: str = ""          # idioma del texto (DeepL), p. ej. «EN»
 
 
 @dataclass
@@ -156,14 +160,27 @@ def fusionar_mensajes(existentes: list[Mensaje], nuevos: list[Mensaje]) -> list[
     no crean el mensaje dos veces."""
     por_id: dict[str, Mensaje] = {m.id_externo: m for m in existentes}
     for m in nuevos:
+        previo = por_id.get(m.id_externo)
+        # La traducción (y las miniaturas) se guardan: la plataforma no las da.
+        if previo is not None:
+            if not m.traduccion and previo.texto == m.texto:
+                m.traduccion, m.idioma = previo.traduccion, m.idioma or previo.idioma
+            locales = {a.url: a.local for a in previo.adjuntos if a.local}
+            for a in m.adjuntos:
+                a.local = a.local or locales.get(a.url, "")
         por_id[m.id_externo] = m
     # Un enviado con id provisional («local-…») sobra cuando ya ha llegado el real
     # (mismo texto, nuestro, de después o casi a la vez).
     reales = [m for m in por_id.values() if not m.id_externo.startswith(PREFIJO_LOCAL)]
     for k, m in list(por_id.items()):
-        if k.startswith(PREFIJO_LOCAL) and any(
-                r.direccion == m.direccion and r.texto.strip() == m.texto.strip()
-                and r.fecha >= m.fecha - timedelta(minutes=10) for r in reales):
+        if not k.startswith(PREFIJO_LOCAL):
+            continue
+        real = next((r for r in reales if r.direccion == m.direccion
+                     and r.texto.strip() == m.texto.strip()
+                     and r.fecha >= m.fecha - timedelta(minutes=10)), None)
+        if real is not None:
+            if not real.traduccion:   # lo escrito en castellano no lo da la plataforma
+                real.traduccion, real.idioma = m.traduccion, real.idioma or m.idioma
             del por_id[k]
     # A igual fecha (respond.io estima la de los entrantes) desempata el id:
     # numérico y creciente en respond.io («9» < «10» por longitud y luego texto).
