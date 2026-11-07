@@ -35,7 +35,10 @@ Comprobado de verdad (solo lectura, 07/11/2026, espacio 224963):
   es exacta (``lastIncomingMessageTime`` del canal). ``sender.source`` del
   cliente = ``contact``.
 
-Sin confirmar: el enlace a la bandeja web.
+- Enlace a la bandeja web: ``app.respond.io/space/224963/inbox/<id contacto>``
+  (visto en la pestaña del usuario).
+- ``message/list?limit=1`` da el último mensaje (texto de la lista y quién habló
+  último; más fiable que comparar las horas del canal).
 
 Credenciales de ESTE PC (decisión del usuario 07/11/2026: cada PC a mano, NO
 van en el paquete del instalador porque dan acceso a todos los WhatsApp):
@@ -65,7 +68,7 @@ from src.lib.credencials import appdata_dir, leer_json
 FICHERO = "cred_respondio.json"
 API = "https://api.respond.io/v2"
 ESPACIO_VO = "224963"          # «Recomotor B2C Nou» (el 76809 es el de Drop)
-URL_BANDEJA = "https://app.respond.io/space/{espacio}/inbox/{contacto}"  # no confirmado
+URL_BANDEJA = "https://app.respond.io/space/{espacio}/inbox/{contacto}"
 _LIMITE_CONTACTOS = 100
 _LIMITE_MENSAJES = 50
 _MAX_PAGINAS = 10
@@ -99,7 +102,8 @@ class ConectorRespondio:
                  dormir=time.sleep) -> None:
         self._token, self.espacio = credenciales or cargar_credenciales()
         self._dormir = dormir
-        self._usuarios: dict[str, str] | None = None
+        self._usuarios: dict[str, str] | None = None   # id agente → nombre
+        self._equipos: dict[str, str] = {}             # id agente → nombre del equipo
 
     def _secretos(self, texto: str) -> str:
         return texto.replace(self._token, "<oculto>") if self._token else texto
@@ -153,6 +157,10 @@ class ConectorRespondio:
             self._usuarios = {str(u.get("id")): " ".join(
                 x for x in (u.get("firstName"), u.get("lastName")) if x).strip()
                 for u in items if u.get("id") is not None}
+            # Visto de verdad 07/11/2026: ``team`` = {..., name} o null (uno por agente).
+            self._equipos = {str(u.get("id")): str((u.get("team") or {}).get("name") or "")
+                             for u in items if u.get("id") is not None
+                             and isinstance(u.get("team"), dict)}
         return self._usuarios
 
     # --- Lectura --------------------------------------------------------------
@@ -163,13 +171,22 @@ class ConectorRespondio:
                                   params={"limit": str(_LIMITE_CONTACTOS)},
                                   json={"search": "", "timezone": "Europe/Madrid",
                                         "filter": FILTRO_ABIERTAS})
+        self._nombres_agentes(cli)   # también carga el equipo de cada agente
         salida = []
         for c in contactos:
             if c.get("id") is None:
                 continue
             canales = self._pedir(cli, "GET", f"/contact/id:{c['id']}/channels").get(
                 "items") or []
-            salida.append(self._conv(c, canales))
+            conv = self._conv(c, canales)
+            # El último mensaje (1 petición más): texto para la lista y quién habló último.
+            ultimo = (self._pedir(cli, "GET", f"/contact/id:{c['id']}/message/list",
+                                  params={"limit": "1"}).get("items") or [None])[0]
+            if ultimo:
+                conv.ultimo_texto = _texto(ultimo.get("message") or {})
+                conv.ultima_direccion = (ENTRANTE if ultimo.get("traffic") == "incoming"
+                                         else SALIENTE)
+            salida.append(conv)
         return salida
 
     def _conv(self, c: dict, canales: list[dict]) -> Conversacion:
@@ -194,6 +211,7 @@ class ConectorRespondio:
             estado_plataforma=str(c.get("status") or ""),
             url_portal=URL_BANDEJA.format(espacio=self.espacio, contacto=c["id"]),
             extra={k: v for k, v in (("asignado", quien),
+                                     ("equipo", self._equipos.get(str(asignado.get("id")), "")),
                                      ("ultimo_entrante", entrante.isoformat() if entrante
                                       else "")) if v},
         )
@@ -265,6 +283,9 @@ def _texto(m: dict) -> str:
     tipo = m.get("type") or ""
     if tipo == "unsupported":
         return "[mensaje que respond.io no puede mostrar]"
+    if tipo == "quick_reply":   # visto de verdad: {title, buttonText, replies[]}
+        opciones = " · ".join(str(r) for r in m.get("replies") or [])
+        return str(m.get("title") or "") + (f"\n[{opciones}]" if opciones else "")
     if tipo == "text":
         return str(m.get("text") or "")
     if tipo == "attachment":
