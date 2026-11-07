@@ -27,11 +27,12 @@ si no está, se deduce (es el que aparece en todas las conversaciones).
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
 import src.marketplaces.ebay.client as eb
+from src.chats import ebay_trading as et
 from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
     ENTRANTE,
@@ -51,6 +52,7 @@ _LIMITE = 50
 _MAX_PAGINAS = 20              # 1.000 conversaciones por consulta como mucho
 _TIMEOUT = 40.0
 URL_ANUNCIO = "https://www.ebay.es/itm/{}"
+PREFIJO_PREGUNTA = "pregunta-"   # conversaciones que vienen de la Trading API
 
 
 def _iso(fecha: datetime) -> str:
@@ -150,7 +152,60 @@ class ConectorEbay:
             if not pagina or offset >= int(datos.get("total") or 0):
                 break
         self._deducir_usuario(crudas)
-        return [self._conv(c) for c in crudas if c.get("conversationId")]
+        salida = [self._conv(c) for c in crudas if c.get("conversationId")]
+        # Preguntas de la Trading API que la Message API todavía no tiene.
+        inicio = desde or datetime.now(timezone.utc) - timedelta(days=14)
+        for p in et.preguntas(cli, self._sesion.token(cli), inicio):
+            if not self._ya_en_message_api(cli, p, salida):
+                salida.append(self._conv_pregunta(p))
+        return salida
+
+    def _ya_en_message_api(self, cli: httpx.Client, p: et.Pregunta,
+                           convs: list[Conversacion]) -> bool:
+        """¿La Message API ya tiene ESTA pregunta? (mismo comprador y anuncio, con un
+        mensaje igual o más nuevo). Si solo tiene una conversación antigua del mismo
+        anuncio, la pregunta nueva se muestra igualmente."""
+        def cubre(fecha: datetime | None) -> bool:
+            return bool(fecha and p.creada and fecha >= p.creada - timedelta(minutes=1))
+        for c in convs:
+            if c.extra.get("anuncio") == p.item_id and c.cliente == p.remitente and cubre(
+                    c.fecha_ultimo):
+                return True
+        if not (p.item_id and p.remitente):
+            return False
+        datos = self._pedir(cli, "GET", "/conversation", params={
+            "conversation_type": TIPO, "limit": "5", "reference_id": p.item_id,
+            "reference_type": "LISTING", "other_party_username": p.remitente}).json()
+        return any(cubre(fecha_iso((c.get("latestMessage") or {}).get("createdDate")))
+                   for c in datos.get("conversations") or [])
+
+    def _conv_pregunta(self, p: et.Pregunta) -> Conversacion:
+        ultimo = p.respuestas[-1] if p.respondida and p.respuestas else p.texto
+        titulo = f" · {p.titulo[:60]}" if p.titulo else ""
+        return Conversacion(
+            plataforma=self.clave,
+            id_externo=f"{PREFIJO_PREGUNTA}{p.message_id}",
+            cliente=p.remitente or "Comprador de eBay",
+            referencia=f"Anuncio {p.item_id}{titulo}" if p.item_id else "",
+            fecha_ultimo=p.modificada or p.creada,
+            ultimo_texto=ultimo,
+            ultima_direccion=SALIENTE if p.respondida else ENTRANTE,
+            no_leidos=0 if p.respondida else 1,
+            estado_plataforma="Pregunta respondida" if p.respondida else "Pregunta sin responder",
+            url_portal=p.url or (URL_ANUNCIO.format(p.item_id) if p.item_id else ""),
+            extra={"tipo": "pregunta", "anuncio": p.item_id, "message_id": p.message_id,
+                   "creada": p.creada.isoformat() if p.creada else ""},
+        )
+
+    def _mensajes_pregunta(self, p: et.Pregunta) -> list[Mensaje]:
+        base = p.creada or datetime.now(timezone.utc)
+        salida = [Mensaje(p.message_id, ENTRANTE, p.texto, base, autor=p.remitente)]
+        # La Trading API no da la hora de cada respuesta: la de la última modificación.
+        hora = max(p.modificada or base, base)
+        for i, texto in enumerate(p.respuestas):
+            salida.append(Mensaje(f"{p.message_id}-r{i}", SALIENTE, texto,
+                                  hora + timedelta(seconds=i + 1), autor=self.usuario))
+        return salida
 
     def _conv(self, c: dict) -> Conversacion:
         lm = c.get("latestMessage") or {}
@@ -171,7 +226,17 @@ class ConectorEbay:
             extra={"anuncio": ref} if es_anuncio else {},
         )
 
+    def _pregunta_de(self, cli: httpx.Client, conv: Conversacion) -> et.Pregunta:
+        p = et.pregunta(cli, self._sesion.token(cli), str(conv.extra.get("anuncio") or ""),
+                        str(conv.extra.get("message_id") or ""),
+                        fecha_iso(conv.extra.get("creada")))
+        if p is None:
+            raise ChatConectorError("eBay: ya no se encuentra esta pregunta en eBay.")
+        return p
+
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
+        if conv.extra.get("tipo") == "pregunta":
+            return self._mensajes_pregunta(self._pregunta_de(cli, conv))
         crudos: list[dict] = []
         offset = 0
         for _ in range(_MAX_PAGINAS):
@@ -203,6 +268,13 @@ class ConectorEbay:
         if len(texto) > MAX_TEXTO:
             raise ValueError(f"eBay admite como mucho {MAX_TEXTO} caracteres "
                              f"(este tiene {len(texto)}).")
+        if conv.extra.get("tipo") == "pregunta":
+            p = self._pregunta_de(cli, conv)
+            et.responder(cli, self._sesion.token(cli), p.item_id, p.message_id, p.remitente,
+                         texto)
+            # Mismo id que tendrá al volver a leerla (respuesta n.º len(respuestas)).
+            return Mensaje(f"{p.message_id}-r{len(p.respuestas)}", SALIENTE, texto,
+                           datetime.now(timezone.utc), autor=self.usuario)
         r = self._pedir(cli, "POST", "/send_message",
                         json={"conversationId": conv.id_externo, "messageText": texto})
         datos = r.json() if r.content else {}
