@@ -35,7 +35,7 @@ from src.chats.modelo import (
 )
 
 MAX_TEXTO = 2000              # límite de la web de eBay para un mensaje
-PRIMERA_CONSULTA_DIAS = 14
+VENTANA_DIAS = 14            # conversaciones con actividad en estos días
 HILO_DIAS = 30                # lo que se lee al abrir una conversación
 URL_ANUNCIO = "https://www.ebay.es/itm/{}"
 URL_MENSAJES = "https://www.ebay.es/cnt/ViewMessage"
@@ -75,12 +75,19 @@ class ConectorEbay:
     clave = "ebay"
     nombre = "eBay"
     capacidades = Capacidades(leer=True, responder=True, via=VIA_API, adjuntos=(IMAGEN,))
+    # Cada consulta reevalúa TODO lo de los últimos días: «Replied»/«Read» cambian sin
+    # que llegue ningún mensaje nuevo (fallo real 07/11/2026: los leídos seguían
+    # como pendientes). Lo que ya no viene (más antiguo) sale de la bandeja.
+    instantanea = True
 
     def __init__(self, sesion: eb.SesionEbay | None = None) -> None:
         try:
             self._sesion = sesion or eb.SesionEbay()
         except eb.SinCredencialesEbayError as e:
             raise SinCredencialesChatError(str(e)) from None
+        # Las de eBay que ya hay en la caché (las pone el servicio): para no volver a
+        # pedir el texto de un último mensaje que no ha cambiado.
+        self.conocidas: list[Conversacion] = []
 
     def _token(self, cli: httpx.Client) -> str:
         try:
@@ -95,12 +102,18 @@ class ConectorEbay:
 
     # --- Lectura --------------------------------------------------------------
     def conversaciones(self, cli: httpx.Client, desde: datetime | None) -> list[Conversacion]:
-        inicio = desde or datetime.now(timezone.utc) - timedelta(days=PRIMERA_CONSULTA_DIAS)
+        # ``desde`` no se usa: siempre la ventana entera (ver ``instantanea``).
+        inicio = datetime.now(timezone.utc) - timedelta(days=VENTANA_DIAS)
         grupos = _agrupar(self._cabeceras(cli, inicio))
         if not grupos:
             return []
-        det = et.detalles(cli, self._token(cli), [g[-1].message_id for g in grupos.values()])
-        return [self._conv(clave, cabs, _resumen(det.get(cabs[-1].message_id)))
+        textos = {c.extra.get("ultimo_id"): c.ultimo_texto for c in self.conocidas
+                  if c.extra.get("ultimo_id") and c.ultimo_texto}
+        faltan = [g[-1].message_id for g in grupos.values() if g[-1].message_id not in textos]
+        if faltan:
+            det = et.detalles(cli, self._token(cli), faltan)
+            textos.update({i: _resumen(det.get(i)) for i in faltan})
+        return [self._conv(clave, cabs, textos.get(cabs[-1].message_id, ""))
                 for clave, cabs in grupos.items()]
 
     def _conv(self, clave: str, cabs: list[et.Cabecera], ultimo_texto: str) -> Conversacion:
@@ -116,7 +129,8 @@ class ConectorEbay:
             no_leidos=1 if _pendiente(cabs) else 0,
             estado_plataforma="Sin responder" if _pendiente(cabs) else "Respondida",
             url_portal=URL_ANUNCIO.format(item) if item else URL_MENSAJES,
-            extra={"comprador": ultimo.comprador, "anuncio": item})
+            extra={"comprador": ultimo.comprador, "anuncio": item,
+                   "ultimo_id": ultimo.message_id})
         self._recordar_padre(conv, cabs)
         return conv
 
