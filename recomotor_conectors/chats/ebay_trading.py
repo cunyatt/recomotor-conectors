@@ -186,35 +186,37 @@ MAX_BYTES_IMAGEN = 12 * 1024 * 1024    # límite de eBay Picture Services
 EXTENSIONES_IMAGEN = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 
 
+URL_MEDIA = "https://apim.ebay.com/commerce/media/v1_beta/image/create_image_from_file"
+_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+         ".gif": "image/gif", ".webp": "image/webp"}
+
+
 def subir_imagen(cli: httpx.Client, token: str, ruta: Path) -> str:
-    """``UploadSiteHostedPictures`` (multipart: la petición XML + el fichero) →
-    ``SiteHostedPictureDetails/FullURL`` en los servidores de eBay (i.ebayimg.com).
-    **No confirmado** hasta el primer envío real."""
+    """Sube la imagen a eBay Picture Services con la **Media API** (REST, el mismo
+    token OAuth): ``POST create_image_from_file`` multipart con el campo ``image``.
+
+    Visto de verdad 07/11/2026: ``UploadSiteHostedPictures`` de la Trading API ya
+    no existe (HTTP 404 «Resource not found», también con XML simple); la
+    Media API responde 201 con ``{imageUrl, maxDimensionImageUrl,
+    expirationDate}`` (i.ebayimg.com, caduca a los 30 días)."""
     datos = ruta.read_bytes()
     if len(datos) > MAX_BYTES_IMAGEN:
         raise ValueError(f"{ruta.name} pasa de 12 MB.")
-    xml = ('<?xml version="1.0" encoding="utf-8"?><UploadSiteHostedPicturesRequest '
-           'xmlns="urn:ebay:apis:eBLBaseComponents">'
-           f"<PictureName>{escape(ruta.stem[:100])}</PictureName>"
-           "<PictureSet>Supersize</PictureSet></UploadSiteHostedPicturesRequest>")
     try:
-        r = cli.post(URL, timeout=_TIMEOUT, headers={
-            "X-EBAY-API-IAF-TOKEN": token, "X-EBAY-API-CALL-NAME": "UploadSiteHostedPictures",
-            "X-EBAY-API-SITEID": SITIO_ES, "X-EBAY-API-COMPATIBILITY-LEVEL": COMPATIBILIDAD},
-            files={"XML Payload": (None, xml.encode("utf-8"), "text/xml"),
-                   "image": (ruta.name, datos, "application/octet-stream")})
+        r = cli.post(URL_MEDIA, timeout=_TIMEOUT, headers={"Authorization": f"Bearer {token}"},
+                     files={"image": (ruta.name, datos,
+                                      _MIME.get(ruta.suffix.lower(), "application/octet-stream"))})
     except httpx.HTTPError as e:
         raise ChatConectorError(f"eBay: error de red subiendo {ruta.name}: {e}") from None
     try:
-        raiz = ET.fromstring(r.content)
-    except ET.ParseError:
-        raise ChatConectorError(f"eBay: respuesta no válida subiendo {ruta.name} "
-                                f"(HTTP {r.status_code}).") from None
-    url = _txt(raiz, "SiteHostedPictureDetails/FullURL")
-    if _txt(raiz, "Ack") not in ("Success", "Warning") or not url:
-        motivo = _txt(raiz, "Errors/LongMessage") or _txt(raiz, "Errors/ShortMessage")
-        raise ChatConectorError(f"eBay: no se ha podido subir {ruta.name}: "
-                                f"{motivo or r.status_code}")
+        datos_r = r.json() if r.content else {}
+    except ValueError:
+        datos_r = {}
+    url = str(datos_r.get("maxDimensionImageUrl") or datos_r.get("imageUrl") or "")
+    if r.status_code not in (200, 201) or not url:
+        errores = datos_r.get("errors") or [{}]
+        motivo = errores[0].get("longMessage") or errores[0].get("message") or r.status_code
+        raise ChatConectorError(f"eBay: no se ha podido subir {ruta.name}: {motivo}")
     return url
 
 
