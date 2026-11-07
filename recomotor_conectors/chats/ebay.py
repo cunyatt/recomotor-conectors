@@ -155,7 +155,7 @@ class ConectorEbay:
             if not ruta.is_file():
                 raise ValueError(f"No se encuentra {ruta}.")
         texto = (texto or "").strip()
-        if not texto:
+        if not texto and not adjuntos:   # solo imágenes, sin texto: vale (como en la web)
             raise ValueError("El mensaje está vacío.")
         if len(texto) > MAX_TEXTO:
             raise ValueError(f"eBay admite como mucho {MAX_TEXTO} caracteres "
@@ -172,6 +172,7 @@ class ConectorEbay:
         token = self._token(cli)
         # Primero las imágenes a eBay Picture Services; si una falla, no se envía nada.
         subidas = [(et.subir_imagen(cli, token, r), r) for r in adjuntos]
+        # Solo imágenes = cuerpo vacío, en una sola llamada (como la web de eBay).
         et.responder(cli, token, item, padre, comprador, texto,
                      [(url, r.name) for url, r in subidas])
         ahora = datetime.now(timezone.utc)
