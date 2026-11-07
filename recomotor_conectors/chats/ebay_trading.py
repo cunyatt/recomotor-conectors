@@ -19,8 +19,9 @@ Comprobado de verdad (solo lectura, 07/11/2026):
 - ``ExternalMessageID`` del recibido = ``MessageID`` de la pregunta en
   ``GetMemberMessages`` = el ``ParentMessageID`` para responder.
 - ``AddMemberMessageRTQ`` (responder): ``ItemID`` + ``MemberMessage{Body,
-  ParentMessageID, RecipientID, DisplayToPublic}``. **No confirmado** hasta el
-  primer envío real.
+  ParentMessageID, RecipientID, DisplayToPublic}``. Confirmado de verdad
+  07/11/2026: respuesta enviada desde VOTools a una pregunta de prueba (cuny-53),
+  llegó al comprador.
 
 Autenticación: el token OAuth de usuario de siempre, en ``X-EBAY-API-IAF-TOKEN``.
 Sitio 186 = España.
