@@ -19,9 +19,9 @@ Comprobado de verdad (solo lectura, 07/11/2026):
 - ``ExternalMessageID`` del recibido = ``MessageID`` de la pregunta en
   ``GetMemberMessages`` = el ``ParentMessageID`` para responder.
 - ``AddMemberMessageRTQ`` (responder): ``ItemID`` + ``MemberMessage{Body,
-  ParentMessageID, RecipientID, DisplayToPublic}``. Confirmado de verdad
-  07/11/2026: respuesta enviada desde VOTools a una pregunta de prueba (cuny-53),
-  llegó al comprador.
+  ParentMessageID, RecipientID, DisplayToPublic, MessageMedia}``. Confirmado
+  de verdad 07/11/2026 (texto, y también solo imagen con «📷»): llegó al
+  comprador de prueba (cuny-53). Sin texto falla: «El mensaje no tiene texto».
 
 Autenticación: el token OAuth de usuario de siempre, en ``X-EBAY-API-IAF-TOKEN``.
 Sitio 186 = España.
@@ -63,6 +63,7 @@ class Cabecera:
     tipo: str
     respondido: bool          # «Replied» de eBay (solo tiene sentido en recibidos)
     se_puede_responder: bool
+    leido: bool = False       # «Read» de eBay: alguien lo abrió (web de eBay o API)
 
 
 class _TextoUsuario(HTMLParser):
@@ -158,7 +159,8 @@ def cabeceras(cli: httpx.Client, token: str, carpeta: str, desde: datetime,
             entrante=entrante, comprador=comprador, item_id=_txt(m, "ItemID"),
             titulo=_txt(m, "ItemTitle"), fecha=fecha, tipo=_txt(m, "MessageType"),
             respondido=_txt(m, "Replied") == "true",
-            se_puede_responder=_txt(m, "ResponseDetails/ResponseEnabled") == "true"))
+            se_puede_responder=_txt(m, "ResponseDetails/ResponseEnabled") == "true",
+            leido=_txt(m, "Read") == "true"))
     return salida
 
 
@@ -223,8 +225,8 @@ def subir_imagen(cli: httpx.Client, token: str, ruta: Path) -> str:
 def responder(cli: httpx.Client, token: str, item_id: str, padre: str,
               destinatario: str, texto: str,
               imagenes: list[tuple[str, str]] = ()) -> None:
-    """``imagenes`` = [(url en eBay, nombre)]; van en ``MessageMedia`` (máx. 5,
-    **no confirmado** hasta el primer envío real con imagen)."""
+    """``imagenes`` = [(url en eBay, nombre)]; van en ``MessageMedia`` (máx. 5;
+    confirmado de verdad 07/11/2026)."""
     media = "".join(f"<MessageMedia><MediaURL>{escape(u)}</MediaURL>"
                     f"<MediaName>{escape(n[:100])}</MediaName></MessageMedia>"
                     for u, n in list(imagenes)[:MAX_IMAGENES])

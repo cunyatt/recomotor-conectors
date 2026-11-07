@@ -6,7 +6,7 @@ parados; ver ``ebay_trading``).
 - Conversación = comprador + anuncio (los mensajes sin anuncio van juntos por
   comprador). Se arma con las cabeceras de recibidos y enviados.
 - Pendiente = el último mensaje es del comprador y eBay no lo marca como
-  respondido (``Replied``).
+  respondido (``Replied``) ni leído (``Read``).
 - Responder = ``AddMemberMessageRTQ`` al último mensaje del comprador.
 
 Credenciales: las de siempre (``cred_ebay.json``); el token ya sirve para la
@@ -65,8 +65,10 @@ def _resumen(detalle) -> str:
 
 
 def _pendiente(cabs: list[et.Cabecera]) -> bool:
+    """El último es del comprador, sin responder y SIN LEER. Leído = no pendiente
+    (decisión del usuario 07/11/2026: suelen ser «ok», «gracias»…)."""
     ultimo = cabs[-1]
-    return ultimo.entrante and not ultimo.respondido
+    return ultimo.entrante and not ultimo.respondido and not ultimo.leido
 
 
 class ConectorEbay:
