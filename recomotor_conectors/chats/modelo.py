@@ -1,0 +1,139 @@
+"""Datos comunes de la bandeja de chats y contrato de cada conector.
+
+Sin servidor (decisión del usuario 07/11/2026: todo dentro de VOTools, lo usan
+varias personas): el estado «pendiente / respondida» se saca del último
+mensaje que da la propia plataforma, no de una base de datos compartida. Así
+dos compañeros ven lo mismo aunque cada uno tenga su copia local.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Protocol, runtime_checkable
+
+import httpx
+
+ENTRANTE = "entrante"   # lo escribe el cliente
+SALIENTE = "saliente"   # lo escribimos nosotros (persona, bot o la plataforma en nuestro nombre)
+
+# Por dónde se lee / responde una plataforma.
+VIA_API = "api"
+VIA_WEBHOOK = "webhook"
+VIA_EMAIL = "email"
+VIA_PORTAL = "portal_link"   # solo se puede abrir en su web
+
+
+@dataclass(frozen=True)
+class Capacidades:
+    leer: bool
+    responder: bool
+    via: str
+
+
+@dataclass
+class Mensaje:
+    id_externo: str
+    direccion: str            # ENTRANTE | SALIENTE
+    texto: str
+    fecha: datetime           # siempre con zona horaria (UTC)
+    autor: str = ""           # nombre de quien lo escribió, si la plataforma lo da
+    original: dict[str, Any] = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class Conversacion:
+    plataforma: str           # clave del conector («respondio», «ebay»…)
+    id_externo: str           # id de la conversación (o del contacto) en la plataforma
+    cliente: str              # nombre visible del cliente
+    referencia: str = ""      # pedido, anuncio, teléfono… lo que ayude a identificarla
+    fecha_ultimo: datetime | None = None
+    ultimo_texto: str = ""
+    ultima_direccion: str = ""
+    no_leidos: int = 0
+    estado_plataforma: str = ""   # tal como lo da la plataforma (open/closed, UNREAD…)
+    url_portal: str = ""
+    extra: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def clave(self) -> str:
+        return f"{self.plataforma}:{self.id_externo}"
+
+    @property
+    def pendiente(self) -> bool:
+        """Pendiente de responder = el último mensaje es del cliente."""
+        return self.ultima_direccion == ENTRANTE
+
+
+@runtime_checkable
+class ConectorChat(Protocol):
+    clave: str           # «respondio», «ebay»…
+    nombre: str          # lo que se ve en pantalla
+    capacidades: Capacidades
+
+    def conversaciones(self, cli: httpx.Client, desde: datetime | None) -> list[Conversacion]:
+        """Conversaciones con actividad desde ``desde`` (None = las recientes)."""
+        ...
+
+    def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
+        """Todos los mensajes del hilo, del más antiguo al más nuevo."""
+        ...
+
+    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
+        """Envía ``texto`` al cliente. Solo se llama tras pulsar «Enviar» y confirmar."""
+        ...
+
+
+# --- Utilidades -------------------------------------------------------------------
+
+def utc(fecha: datetime) -> datetime:
+    return fecha.replace(tzinfo=timezone.utc) if fecha.tzinfo is None else fecha.astimezone(
+        timezone.utc)
+
+
+def fecha_iso(texto: str | None) -> datetime | None:
+    """«2026-11-07T10:20:30.000Z» / «…+01:00» → datetime UTC. Vacío o raro → None."""
+    if not texto:
+        return None
+    try:
+        return utc(datetime.fromisoformat(str(texto).replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def fecha_epoch(valor: Any) -> datetime | None:
+    """Segundos o milisegundos desde 1970 → datetime UTC."""
+    try:
+        n = float(valor)
+    except (TypeError, ValueError):
+        return None
+    if n > 1e11:  # milisegundos
+        n /= 1000
+    return datetime.fromtimestamp(n, tz=timezone.utc)
+
+
+def fusionar_mensajes(existentes: list[Mensaje], nuevos: list[Mensaje]) -> list[Mensaje]:
+    """Une dos listas sin duplicar (mismo ``id_externo`` = mismo mensaje; gana el
+    nuevo) y las ordena por fecha. Un webhook repetido o una segunda consulta
+    no crean el mensaje dos veces."""
+    por_id: dict[str, Mensaje] = {m.id_externo: m for m in existentes}
+    for m in nuevos:
+        por_id[m.id_externo] = m
+    return sorted(por_id.values(), key=lambda m: m.fecha)
+
+
+def fusionar_conversaciones(existentes: list[Conversacion],
+                            nuevas: list[Conversacion]) -> list[Conversacion]:
+    """Igual que ``fusionar_mensajes`` pero por ``clave`` (plataforma + id)."""
+    por_clave: dict[str, Conversacion] = {c.clave: c for c in existentes}
+    for c in nuevas:
+        por_clave[c.clave] = c
+    return ordenar(list(por_clave.values()))
+
+
+_MINIMO = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def ordenar(convs: list[Conversacion]) -> list[Conversacion]:
+    """Primero las pendientes; dentro de cada grupo, la más reciente arriba."""
+    return sorted(convs, key=lambda c: (not c.pendiente, -(c.fecha_ultimo or _MINIMO).timestamp()))
