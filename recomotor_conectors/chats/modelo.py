@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -31,6 +32,7 @@ class Capacidades:
     leer: bool
     responder: bool
     via: str
+    adjuntos: tuple[str, ...] = ()   # tipos que se pueden ENVIAR (IMAGEN, VIDEO…)
 
 
 IMAGEN, VIDEO, AUDIO, ARCHIVO = "imagen", "video", "audio", "archivo"
@@ -113,8 +115,10 @@ class ConectorChat(Protocol):
         """Todos los mensajes del hilo, del más antiguo al más nuevo."""
         ...
 
-    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
-        """Envía ``texto`` al cliente. Solo se llama tras pulsar «Enviar» y confirmar."""
+    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
+                  adjuntos: list[Path] | None = None) -> Mensaje:
+        """Envía ``texto`` (y los ficheros de ``adjuntos``, si la plataforma los admite)
+        al cliente. Solo se llama tras pulsar «Enviar» y confirmar."""
         ...
 
 

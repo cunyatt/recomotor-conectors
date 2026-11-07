@@ -16,6 +16,7 @@ Trading API.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
@@ -24,8 +25,10 @@ from src.chats import ebay_trading as et
 from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
     ENTRANTE,
+    IMAGEN,
     SALIENTE,
     VIA_API,
+    Adjunto,
     Capacidades,
     Conversacion,
     Mensaje,
@@ -68,7 +71,7 @@ def _pendiente(cabs: list[et.Cabecera]) -> bool:
 class ConectorEbay:
     clave = "ebay"
     nombre = "eBay"
-    capacidades = Capacidades(leer=True, responder=True, via=VIA_API)
+    capacidades = Capacidades(leer=True, responder=True, via=VIA_API, adjuntos=(IMAGEN,))
 
     def __init__(self, sesion: eb.SesionEbay | None = None) -> None:
         try:
@@ -140,7 +143,17 @@ class ConectorEbay:
         return salida
 
     # --- Escritura ------------------------------------------------------------
-    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
+    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
+                  adjuntos: list[Path] | None = None) -> Mensaje:
+        adjuntos = list(adjuntos or [])
+        if len(adjuntos) > et.MAX_IMAGENES:
+            raise ValueError(f"eBay admite como mucho {et.MAX_IMAGENES} imágenes por mensaje.")
+        for ruta in adjuntos:
+            if ruta.suffix.lower() not in et.EXTENSIONES_IMAGEN:
+                raise ValueError(f"{ruta.name}: eBay solo admite imágenes "
+                                 f"({', '.join(et.EXTENSIONES_IMAGEN)}).")
+            if not ruta.is_file():
+                raise ValueError(f"No se encuentra {ruta}.")
         texto = (texto or "").strip()
         if not texto:
             raise ValueError("El mensaje está vacío.")
@@ -156,9 +169,14 @@ class ConectorEbay:
         if not item:
             raise ChatConectorError("eBay: este mensaje no va ligado a un anuncio; "
                                     "respóndelo desde la web de eBay.")
-        et.responder(cli, self._token(cli), item, padre, comprador, texto)
+        token = self._token(cli)
+        # Primero las imágenes a eBay Picture Services; si una falla, no se envía nada.
+        subidas = [(et.subir_imagen(cli, token, r), r) for r in adjuntos]
+        et.responder(cli, token, item, padre, comprador, texto,
+                     [(url, r.name) for url, r in subidas])
         ahora = datetime.now(timezone.utc)
         # Id provisional: al volver a leer el hilo llega el real (desde «enviados»)
         # y este se descarta (``fusionar_mensajes``).
         return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, texto, ahora,
-                       autor="VOTools")
+                       autor="VOTools",
+                       adjuntos=[Adjunto(IMAGEN, url, r.name, local=str(r)) for url, r in subidas])

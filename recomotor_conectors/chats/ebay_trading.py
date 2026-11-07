@@ -33,6 +33,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 import httpx
@@ -180,10 +181,53 @@ def detalles(cli: httpx.Client, token: str, ids: list[str]) -> dict[str, tuple[s
     return salida
 
 
+MAX_IMAGENES = 5                       # MessageMedia por mensaje
+MAX_BYTES_IMAGEN = 12 * 1024 * 1024    # límite de eBay Picture Services
+EXTENSIONES_IMAGEN = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+def subir_imagen(cli: httpx.Client, token: str, ruta: Path) -> str:
+    """``UploadSiteHostedPictures`` (multipart: la petición XML + el fichero) →
+    ``SiteHostedPictureDetails/FullURL`` en los servidores de eBay (i.ebayimg.com).
+    **No confirmado** hasta el primer envío real."""
+    datos = ruta.read_bytes()
+    if len(datos) > MAX_BYTES_IMAGEN:
+        raise ValueError(f"{ruta.name} pasa de 12 MB.")
+    xml = ('<?xml version="1.0" encoding="utf-8"?><UploadSiteHostedPicturesRequest '
+           'xmlns="urn:ebay:apis:eBLBaseComponents">'
+           f"<PictureName>{escape(ruta.stem[:100])}</PictureName>"
+           "<PictureSet>Supersize</PictureSet></UploadSiteHostedPicturesRequest>")
+    try:
+        r = cli.post(URL, timeout=_TIMEOUT, headers={
+            "X-EBAY-API-IAF-TOKEN": token, "X-EBAY-API-CALL-NAME": "UploadSiteHostedPictures",
+            "X-EBAY-API-SITEID": SITIO_ES, "X-EBAY-API-COMPATIBILITY-LEVEL": COMPATIBILIDAD},
+            files={"XML Payload": (None, xml.encode("utf-8"), "text/xml"),
+                   "image": (ruta.name, datos, "application/octet-stream")})
+    except httpx.HTTPError as e:
+        raise ChatConectorError(f"eBay: error de red subiendo {ruta.name}: {e}") from None
+    try:
+        raiz = ET.fromstring(r.content)
+    except ET.ParseError:
+        raise ChatConectorError(f"eBay: respuesta no válida subiendo {ruta.name} "
+                                f"(HTTP {r.status_code}).") from None
+    url = _txt(raiz, "SiteHostedPictureDetails/FullURL")
+    if _txt(raiz, "Ack") not in ("Success", "Warning") or not url:
+        motivo = _txt(raiz, "Errors/LongMessage") or _txt(raiz, "Errors/ShortMessage")
+        raise ChatConectorError(f"eBay: no se ha podido subir {ruta.name}: "
+                                f"{motivo or r.status_code}")
+    return url
+
+
 def responder(cli: httpx.Client, token: str, item_id: str, padre: str,
-              destinatario: str, texto: str) -> None:
+              destinatario: str, texto: str,
+              imagenes: list[tuple[str, str]] = ()) -> None:
+    """``imagenes`` = [(url en eBay, nombre)]; van en ``MessageMedia`` (máx. 5,
+    **no confirmado** hasta el primer envío real con imagen)."""
+    media = "".join(f"<MessageMedia><MediaURL>{escape(u)}</MediaURL>"
+                    f"<MediaName>{escape(n[:100])}</MediaName></MessageMedia>"
+                    for u, n in list(imagenes)[:MAX_IMAGENES])
     cuerpo = (f"<ItemID>{escape(item_id)}</ItemID><MemberMessage>"
               f"<Body>{escape(texto)}</Body><DisplayToPublic>false</DisplayToPublic>"
               f"<ParentMessageID>{escape(padre)}</ParentMessageID>"
-              f"<RecipientID>{escape(destinatario)}</RecipientID></MemberMessage>")
+              f"<RecipientID>{escape(destinatario)}</RecipientID>{media}</MemberMessage>")
     llamar(cli, token, "AddMemberMessageRTQ", cuerpo)

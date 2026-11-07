@@ -267,7 +267,12 @@ class ConectorRespondio:
                     json={"status": "close"})
 
     # --- Escritura ------------------------------------------------------------
-    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
+    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
+                  adjuntos: list | None = None) -> Mensaje:
+        if adjuntos:
+            # La API solo acepta una URL pública propia (S3, GCS…): pendiente de dónde
+            # alojarlas (07/11/2026).
+            raise ChatConectorError("respond.io: enviar archivos todavía no está disponible.")
         texto = (texto or "").strip()
         if not texto:
             raise ValueError("El mensaje está vacío.")
