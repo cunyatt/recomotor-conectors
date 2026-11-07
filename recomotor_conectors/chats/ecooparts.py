@@ -23,6 +23,8 @@ sesión del backoffice (la misma de ``src.marketplaces.ecooparts``):
   ``main.min.js``): ``user_id`` = agente, ``conversation_id``, ``message`` escapado
   (``<`` → ``&lt;``), ``conversation_status_code=false``, ``queue=false``,
   ``recipient_id`` = el cliente.
+  Confirmado con un envío real a un cliente de pruebas (07/11/2026): sale como
+  el agente («RECOMOTOR #…») y la conversación pasa a estado 1 (respondida).
 
 Las respuestas automáticas del bot no se enseñan: son siempre el mismo texto y,
 como llegan después del mensaje del cliente, harían parecer respondida una
