@@ -33,6 +33,9 @@ adjunto es ``[nombre, url]`` con el nombre = final de la URL, y va en
 ``send-message`` como ``attachments[0][]=nombre&attachments[0][]=url`` (como lo
 serializa jQuery). Máximo 64 MB (``max_file_size`` de la cuenta).
 
+Archivar = ``update-conversation-status`` con ``status_code=3`` (botón «Archive» de
+la web, ``admin.js``); sale de la bandeja (``status_code=0``).
+
 Las respuestas automáticas del bot no se enseñan: son siempre el mismo texto y,
 como llegan después del mensaje del cliente, harían parecer respondida una
 conversación pendiente.
@@ -237,6 +240,12 @@ class ConectorEcooparts:
                 _texto(m.get("message")), _fecha(m.get("creation_time")),
                 autor=_nombre(m), adjuntos=_adjuntos(m.get("attachments"))))
         return salida
+
+    # --- Gestión ----------------------------------------------------------------
+    def cerrar(self, cli: httpx.Client, conv: Conversacion) -> None:
+        """Archivar (como el botón de la web)."""
+        self._llamar("update-conversation-status", conversation_id=conv.id_externo,
+                     status_code="3")
 
     # --- Responder -----------------------------------------------------------
     def _subir(self, ruta: Path) -> tuple[str, str]:
