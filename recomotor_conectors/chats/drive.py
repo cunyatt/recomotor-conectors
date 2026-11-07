@@ -17,7 +17,8 @@ Drive API v3 (oficial), con el mismo OAuth que Gmail (``src.correo.gmail``, ámb
 - Borrar: ``DELETE /drive/v3/files/{id}`` (a las ``HORAS_VIDA`` horas: respond.io lo
   descarga unos segundos después de enviarlo).
 
-**Sin probar** la subida desde VOTools (sí el envío del enlace).
+Probado de punta a punta 07/11/2026: imagen subida desde VOTools a Drive,
+compartida y enviada por respond.io → «delivered» en el WhatsApp de prueba.
 """
 
 from __future__ import annotations
