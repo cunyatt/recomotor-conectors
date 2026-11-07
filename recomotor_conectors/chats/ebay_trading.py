@@ -1,28 +1,37 @@
-"""eBay Trading API (XML) para las PREGUNTAS de compradores sobre anuncios.
+"""eBay Trading API (XML): buzón de mensajes con compradores.
 
-Por qué (visto de verdad 07/11/2026): la Commerce Message API no recibía las
-preguntas nuevas (su conversación más nueva era de las 01:16 UTC y el total
-no cambiaba en todo el día); una pregunta de prueba de las 16:32 UTC salía en
-la Trading API y no en la Message API, ni filtrando por el anuncio.
+Decisión del usuario 07/11/2026: eBay SOLO por la Trading API. La Commerce
+Message API (REST) devolvía datos parados: su conversación más nueva era de las
+01:16 UTC, el total no cambiaba en todo el día y no tenía una pregunta de prueba
+de las 16:32 UTC que la Trading API sí tenía.
 
-- ``GetMemberMessages`` (probado de verdad): ``MailMessageType=All`` +
-  ``StartCreationTime``/``EndCreationTime`` → ``MemberMessageExchange[]`` con
-  ``Item{ItemID, Title, ListingDetails/ViewItemURL}``, ``Question{MessageType,
-  SenderID, RecipientID, Subject, Body, MessageID}``, ``Response[]`` (texto),
-  ``MessageStatus`` Answered | Unanswered, ``CreationDate``, ``LastModifiedDate``.
-- ``AddMemberMessageRTQ`` (responder a la pregunta): ``ItemID`` +
-  ``MemberMessage{Body, ParentMessageID, RecipientID, DisplayToPublic}``.
-  **No confirmado** hasta el primer envío real.
+Comprobado de verdad (solo lectura, 07/11/2026):
 
-Autenticación: el mismo token OAuth de usuario, en ``X-EBAY-API-IAF-TOKEN``
-(ya usado con GeteBayDetails el 04/11/2026). Sitio 186 = España.
+- ``GetMyMessages`` ``DetailLevel=ReturnHeaders`` + ``FolderID`` (0 = recibidos,
+  1 = enviados) + ``StartTime``/``EndTime``: cabeceras ``Message{MessageID,
+  ExternalMessageID, Sender, SendToName, RecipientUserID, ItemID, ItemTitle,
+  ReceiveDate, MessageType, Replied, ResponseDetails/ResponseEnabled, Read}``.
+  Los avisos de eBay vienen con ``Sender`` = «eBay» y se descartan. 14 días = 428
+  cabeceras en una sola llamada.
+- ``GetMyMessages`` ``DetailLevel=ReturnMessages`` + ``MessageIDs`` (hasta 10):
+  el cuerpo en ``Text`` es el correo HTML entero (~28 KB); lo escrito por la
+  persona está en el elemento ``id="UserInputtedText"`` (entrantes y enviados).
+- ``ExternalMessageID`` del recibido = ``MessageID`` de la pregunta en
+  ``GetMemberMessages`` = el ``ParentMessageID`` para responder.
+- ``AddMemberMessageRTQ`` (responder): ``ItemID`` + ``MemberMessage{Body,
+  ParentMessageID, RecipientID, DisplayToPublic}``. **No confirmado** hasta el
+  primer envío real.
+
+Autenticación: el token OAuth de usuario de siempre, en ``X-EBAY-API-IAF-TOKEN``.
+Sitio 186 = España.
 """
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from html.parser import HTMLParser
 from xml.sax.saxutils import escape
 
 import httpx
@@ -34,26 +43,68 @@ URL = "https://api.ebay.com/ws/api.dll"
 NS = "{urn:ebay:apis:eBLBaseComponents}"
 SITIO_ES = "186"
 COMPATIBILIDAD = "1349"
-_POR_PAGINA = 100
-_MAX_PAGINAS = 10
-_TIMEOUT = 60.0
+RECIBIDOS, ENVIADOS = "0", "1"
+REMITENTE_EBAY = "eBay"
+_POR_DETALLE = 10             # máximo de MessageIDs por llamada
+_TIMEOUT = 90.0
 
 
 @dataclass
-class Pregunta:
-    message_id: str
+class Cabecera:
+    message_id: str           # id interno del buzón (para pedir el detalle)
+    externo: str              # ExternalMessageID (ParentMessageID para responder)
+    entrante: bool            # True = del comprador; False = nuestro (enviados)
+    comprador: str
     item_id: str
     titulo: str
-    url: str
-    remitente: str
-    texto: str
-    respuestas: list[str] = field(default_factory=list)
-    respondida: bool = False
-    creada: datetime | None = None
-    modificada: datetime | None = None
+    fecha: datetime
+    tipo: str
+    respondido: bool          # «Replied» de eBay (solo tiene sentido en recibidos)
+    se_puede_responder: bool
 
 
-def _iso(fecha: datetime) -> str:
+class _TextoUsuario(HTMLParser):
+    """Texto del elemento ``id="UserInputtedText"`` del HTML del mensaje (lo que
+    escribió la persona, sin la plantilla de correo de eBay)."""
+
+    _VACIOS = {"br", "img", "hr", "meta", "input", "link"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.profundidad = 0
+        self.partes: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.profundidad:
+            if tag == "br":
+                self.partes.append("\n")
+            elif tag not in self._VACIOS:
+                self.profundidad += 1
+                if tag in ("p", "div"):
+                    self.partes.append("\n")
+        elif dict(attrs).get("id") == "UserInputtedText" and tag not in self._VACIOS:
+            self.profundidad = 1
+
+    def handle_endtag(self, tag):
+        if self.profundidad and tag not in self._VACIOS:
+            self.profundidad -= 1
+
+    def handle_data(self, data):
+        if self.profundidad:
+            self.partes.append(data)
+
+
+def texto_de_html(html: str) -> str:
+    p = _TextoUsuario()
+    try:
+        p.feed(html or "")
+    except Exception:  # noqa: BLE001 — HTML raro: mejor vacío que reventar
+        return ""
+    lineas = [" ".join(x.split()) for x in "".join(p.partes).splitlines()]
+    return "\n".join(x for x in lineas if x).strip()
+
+
+def iso(fecha: datetime) -> str:
     return fecha.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
@@ -74,74 +125,57 @@ def llamar(cli: httpx.Client, token: str, nombre: str, cuerpo: str) -> ET.Elemen
             "X-EBAY-API-SITEID": SITIO_ES, "X-EBAY-API-COMPATIBILITY-LEVEL": COMPATIBILIDAD,
             "Content-Type": "text/xml"})
     except httpx.HTTPError as e:
-        raise ChatConectorError(f"eBay (Trading): error de red en {nombre}: {e}") from None
+        raise ChatConectorError(f"eBay: error de red en {nombre}: {e}") from None
     try:
         raiz = ET.fromstring(r.content)
     except ET.ParseError:
-        raise ChatConectorError(f"eBay (Trading): respuesta no válida en {nombre} "
+        raise ChatConectorError(f"eBay: respuesta no válida en {nombre} "
                                 f"(HTTP {r.status_code}).") from None
     if _txt(raiz, "Ack") not in ("Success", "Warning"):
         motivo = _txt(raiz, "Errors/LongMessage") or _txt(raiz, "Errors/ShortMessage")
-        raise ChatConectorError(f"eBay (Trading): {nombre} ha fallado: "
-                                f"{motivo or r.status_code}")
+        raise ChatConectorError(f"eBay: {nombre} ha fallado: {motivo or r.status_code}")
     return raiz
 
 
-def _pregunta(ex: ET.Element) -> Pregunta | None:
-    q = ex.find(f"{NS}Question")
-    mid = _txt(q, "MessageID")
-    if not mid:
-        return None
-    return Pregunta(
-        message_id=mid,
-        item_id=_txt(ex, "Item/ItemID"),
-        titulo=_txt(ex, "Item/Title"),
-        url=_txt(ex, "Item/ListingDetails/ViewItemURL"),
-        remitente=_txt(q, "SenderID"),
-        texto=_txt(q, "Body"),
-        respuestas=[(r.text or "").strip() for r in ex.findall(f"{NS}Response") if r.text],
-        respondida=_txt(ex, "MessageStatus") == "Answered",
-        creada=fecha_iso(_txt(ex, "CreationDate")),
-        modificada=fecha_iso(_txt(ex, "LastModifiedDate")),
-    )
-
-
-def preguntas(cli: httpx.Client, token: str, desde: datetime, hasta: datetime | None = None,
-              item_id: str = "") -> list[Pregunta]:
-    hasta = hasta or datetime.now(timezone.utc)
-    salida: list[Pregunta] = []
-    for pagina in range(1, _MAX_PAGINAS + 1):
-        cuerpo = (f"<ItemID>{escape(item_id)}</ItemID>" if item_id else "") + (
-            "<MailMessageType>All</MailMessageType>"
-            f"<StartCreationTime>{_iso(desde)}</StartCreationTime>"
-            f"<EndCreationTime>{_iso(hasta)}</EndCreationTime>"
-            f"<Pagination><EntriesPerPage>{_POR_PAGINA}</EntriesPerPage>"
-            f"<PageNumber>{pagina}</PageNumber></Pagination>")
-        raiz = llamar(cli, token, "GetMemberMessages", cuerpo)
-        for ex in raiz.iter(f"{NS}MemberMessageExchange"):
-            p = _pregunta(ex)
-            if p:
-                salida.append(p)
-        if _txt(raiz, "HasMoreItems") != "true":
-            break
+def cabeceras(cli: httpx.Client, token: str, carpeta: str, desde: datetime,
+              hasta: datetime) -> list[Cabecera]:
+    raiz = llamar(cli, token, "GetMyMessages",
+                  f"<DetailLevel>ReturnHeaders</DetailLevel><FolderID>{carpeta}</FolderID>"
+                  f"<StartTime>{iso(desde)}</StartTime><EndTime>{iso(hasta)}</EndTime>")
+    entrante = carpeta == RECIBIDOS
+    salida = []
+    for m in raiz.iter(f"{NS}Message"):
+        emisor = _txt(m, "Sender")
+        fecha = fecha_iso(_txt(m, "ReceiveDate"))
+        if emisor == REMITENTE_EBAY or not _txt(m, "MessageID") or fecha is None:
+            continue
+        comprador = emisor if entrante else (_txt(m, "SendToName") or
+                                             _txt(m, "RecipientUserID"))
+        salida.append(Cabecera(
+            message_id=_txt(m, "MessageID"), externo=_txt(m, "ExternalMessageID"),
+            entrante=entrante, comprador=comprador, item_id=_txt(m, "ItemID"),
+            titulo=_txt(m, "ItemTitle"), fecha=fecha, tipo=_txt(m, "MessageType"),
+            respondido=_txt(m, "Replied") == "true",
+            se_puede_responder=_txt(m, "ResponseDetails/ResponseEnabled") == "true"))
     return salida
 
 
-def pregunta(cli: httpx.Client, token: str, item_id: str, message_id: str,
-             creada: datetime | None) -> Pregunta | None:
-    """La pregunta concreta, con sus respuestas al día."""
-    ahora = datetime.now(timezone.utc)
-    desde = (creada or ahora - timedelta(days=30)) - timedelta(minutes=5)
-    for p in preguntas(cli, token, desde, ahora, item_id=item_id):
-        if p.message_id == message_id:
-            return p
-    return None
+def textos(cli: httpx.Client, token: str, ids: list[str]) -> dict[str, str]:
+    """``MessageID`` → texto escrito por la persona."""
+    salida: dict[str, str] = {}
+    for i in range(0, len(ids), _POR_DETALLE):
+        lote = "".join(f"<MessageID>{escape(x)}</MessageID>" for x in ids[i:i + _POR_DETALLE])
+        raiz = llamar(cli, token, "GetMyMessages",
+                      f"<DetailLevel>ReturnMessages</DetailLevel><MessageIDs>{lote}</MessageIDs>")
+        for m in raiz.iter(f"{NS}Message"):
+            salida[_txt(m, "MessageID")] = texto_de_html(_txt(m, "Text"))
+    return salida
 
 
-def responder(cli: httpx.Client, token: str, item_id: str, message_id: str,
+def responder(cli: httpx.Client, token: str, item_id: str, padre: str,
               destinatario: str, texto: str) -> None:
     cuerpo = (f"<ItemID>{escape(item_id)}</ItemID><MemberMessage>"
               f"<Body>{escape(texto)}</Body><DisplayToPublic>false</DisplayToPublic>"
-              f"<ParentMessageID>{escape(message_id)}</ParentMessageID>"
+              f"<ParentMessageID>{escape(padre)}</ParentMessageID>"
               f"<RecipientID>{escape(destinatario)}</RecipientID></MemberMessage>")
     llamar(cli, token, "AddMemberMessageRTQ", cuerpo)

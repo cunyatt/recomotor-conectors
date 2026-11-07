@@ -9,7 +9,7 @@ dos compañeros ven lo mismo aunque cada uno tenga su copia local.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -22,6 +22,8 @@ VIA_API = "api"
 VIA_WEBHOOK = "webhook"
 VIA_EMAIL = "email"
 VIA_PORTAL = "portal_link"   # solo se puede abrir en su web
+
+PREFIJO_LOCAL = "local-"     # id provisional de un enviado hasta leer el real
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,14 @@ def fusionar_mensajes(existentes: list[Mensaje], nuevos: list[Mensaje]) -> list[
     por_id: dict[str, Mensaje] = {m.id_externo: m for m in existentes}
     for m in nuevos:
         por_id[m.id_externo] = m
+    # Un enviado con id provisional («local-…») sobra cuando ya ha llegado el real
+    # (mismo texto, nuestro, de después o casi a la vez).
+    reales = [m for m in por_id.values() if not m.id_externo.startswith(PREFIJO_LOCAL)]
+    for k, m in list(por_id.items()):
+        if k.startswith(PREFIJO_LOCAL) and any(
+                r.direccion == m.direccion and r.texto.strip() == m.texto.strip()
+                and r.fecha >= m.fecha - timedelta(minutes=10) for r in reales):
+            del por_id[k]
     # A igual fecha (respond.io estima la de los entrantes) desempata el id:
     # numérico y creciente en respond.io («9» < «10» por longitud y luego texto).
     return sorted(por_id.values(), key=lambda m: (m.fecha, len(m.id_externo), m.id_externo))

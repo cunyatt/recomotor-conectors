@@ -27,7 +27,9 @@ from src.lib.credencials import appdata_dir
 
 _CERROJO = threading.Lock()
 FICHERO = "chats_cache.json"
-VERSION = 1
+# 2 (07/11/2026): eBay pasa a la Trading API y cambia el id de sus conversaciones;
+# una caché de la versión 1 se descarta entera (se vuelve a pedir todo).
+VERSION = 2
 DIAS_RETENCION = 90
 
 
