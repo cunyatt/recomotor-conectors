@@ -353,6 +353,17 @@ class ConectorRespondio:
                 "message": {"type": "attachment", "attachment": {"type": "image", "url": url}}})
         return len(urls)
 
+    def enviar_archivo_url(self, cli: httpx.Client, conv: Conversacion, url: str,
+                           nombre: str) -> Mensaje:
+        """Un archivo ya público (p. ej. la factura de VO en S3). respond.io le pone
+        el nombre del final de la URL (no hace caso de ``fileName``; probado
+        07/11/2026)."""
+        self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message", json={
+            "message": {"type": "attachment", "attachment": {"type": "file", "url": url}}})
+        ahora = datetime.now(timezone.utc)
+        return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, "", ahora, autor="VOTools",
+                       adjuntos=[Adjunto(ARCHIVO, url, nombre)])
+
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
                   adjuntos: list | None = None) -> Mensaje:
         if adjuntos:
