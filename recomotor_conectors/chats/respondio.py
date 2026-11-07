@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import mimetypes
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -58,6 +58,7 @@ from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
     ARCHIVO,
     AUDIO,
+    COMENTARIO,
     ENTRANTE,
     IMAGEN,
     SALIENTE,
@@ -84,6 +85,7 @@ _MAX_PAGINAS_MENSAJES = 4      # los 200 más recientes (llegan del más nuevo a
 _TIMEOUT = 40.0
 _ESPERA_MAX = 10.0             # segundos como mucho por un 429
 ESTADOS_ABIERTOS = ("open", "pending")
+MAX_COMENTARIO = 1000
 MAX_ADJUNTOS = 5
 MAX_BYTES_ADJUNTO = 16 * 1024 * 1024   # vídeos de WhatsApp: 16 MB
 EXTENSIONES_ENVIO = (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".3gp", ".mp3", ".ogg",
@@ -232,22 +234,32 @@ class ConectorRespondio:
         )
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
+        # Con los comentarios internos (visto de verdad 07/11/2026: items «comment»
+        # {commentId, text, mentionedUserIds, sender} SIN fecha). La API da todo del más
+        # nuevo al más viejo: se invierte (los ids de comentario y de mensaje no se
+        # pueden comparar entre sí).
         items = self._paginas(cli, "GET", f"/contact/id:{conv.id_externo}/message/list",
                               maximo=_MAX_PAGINAS_MENSAJES,
-                              params={"limit": str(_LIMITE_MENSAJES)})
+                              params={"limit": str(_LIMITE_MENSAJES),
+                                      "includeComments": "true"})
         agentes = self._nombres_agentes(cli)
-
-        def orden(m: dict) -> int:
-            try:
-                return int(m.get("messageId"))
-            except (TypeError, ValueError):
-                return 0
-
-        crudos = sorted((x for x in items if x.get("messageId") is not None), key=orden)
+        crudos = [x for x in reversed(items)
+                  if x.get("messageId") is not None or x.get("commentId") is not None]
         fechas = _fechas(crudos, fecha_iso(conv.extra.get("ultimo_entrante")),
                          conv.fecha_ultimo)
+        # Estrictamente crecientes: con fechas estimadas iguales, el orden de la API
+        # (el bueno) se mantiene al unir con la caché (que ordena por fecha).
+        for i in range(1, len(fechas)):
+            if fechas[i] <= fechas[i - 1]:
+                fechas[i] = fechas[i - 1] + timedelta(milliseconds=1)
         salida = []
         for m, f in zip(crudos, fechas):
+            if m.get("type") == "comment" or m.get("messageId") is None:
+                salida.append(Mensaje(id_externo=f"c-{m.get('commentId')}",
+                                      direccion=COMENTARIO, texto=str(m.get("text") or ""),
+                                      fecha=f, autor=_autor(m.get("sender") or {}, agentes),
+                                      original=m))
+                continue
             msg = m.get("message") or {}
             adjuntos = _adjuntos(msg)
             salida.append(Mensaje(
@@ -259,6 +271,22 @@ class ConectorRespondio:
         return salida
 
     # --- Gestión de la conversación (pedido por el usuario 07/11/2026) ---------
+    def comentar(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
+        """Comentario interno (no lo ve el cliente): ``POST /contact/{id}/comment
+        {text}`` (documentado; máx. 1000 caracteres; mencionar = ``{{@user.ID}}``
+        dentro del texto). La respuesta no trae id: provisional hasta releer."""
+        texto = (texto or "").strip()
+        if not texto:
+            raise ValueError("El comentario está vacío.")
+        if len(texto) > MAX_COMENTARIO:
+            raise ValueError(f"Un comentario admite como mucho {MAX_COMENTARIO} caracteres.")
+        datos = self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/comment",
+                            json={"text": texto})
+        ahora = datetime.now(timezone.utc)
+        return Mensaje(f"local-c{ahora.timestamp():.0f}", COMENTARIO,
+                       str(datos.get("text") or texto),
+                       fecha_epoch(datos.get("created_at")) or ahora, autor="VOTools")
+
     def agentes(self, cli: httpx.Client) -> list[tuple[str, str, str]]:
         """(id, nombre, equipo) de los agentes del espacio, por equipo y nombre."""
         nombres = self._nombres_agentes(cli)
@@ -347,7 +375,8 @@ def _fechas(crudos: list[dict], ultimo_entrante: datetime | None,
     salida: list[datetime | None] = list(propias)
     if ultimo_entrante:
         for i in range(ultimo_fechado + 1, len(crudos)):
-            salida[i] = ultimo_entrante
+            if crudos[i].get("traffic") == "incoming":   # comentarios: los vecinos
+                salida[i] = ultimo_entrante
     previa = None
     for i, f in enumerate(salida):          # hacia delante
         if f is None:

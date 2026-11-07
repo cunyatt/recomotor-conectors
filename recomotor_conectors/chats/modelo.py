@@ -17,6 +17,7 @@ import httpx
 
 ENTRANTE = "entrante"   # lo escribe el cliente
 SALIENTE = "saliente"   # lo escribimos nosotros (persona, bot o la plataforma en nuestro nombre)
+COMENTARIO = "comentario"   # nota interna del equipo (respond.io); el cliente no la ve
 
 # Por dónde se lee / responde una plataforma.
 VIA_API = "api"
