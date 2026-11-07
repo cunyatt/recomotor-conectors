@@ -38,7 +38,7 @@ from xml.sax.saxutils import escape
 import httpx
 
 from src.chats.errores import ChatConectorError
-from src.chats.modelo import fecha_iso
+from src.chats.modelo import Adjunto, fecha_iso, tipo_adjunto
 
 URL = "https://api.ebay.com/ws/api.dll"
 NS = "{urn:ebay:apis:eBLBaseComponents}"
@@ -161,15 +161,22 @@ def cabeceras(cli: httpx.Client, token: str, carpeta: str, desde: datetime,
     return salida
 
 
-def textos(cli: httpx.Client, token: str, ids: list[str]) -> dict[str, str]:
-    """``MessageID`` → texto escrito por la persona."""
-    salida: dict[str, str] = {}
+def detalles(cli: httpx.Client, token: str, ids: list[str]) -> dict[str, tuple[str, list[Adjunto]]]:
+    """``MessageID`` → (texto escrito por la persona, adjuntos). Los adjuntos van en
+    ``MessageMedia{MediaName, MediaURL}`` (visto de verdad 07/11/2026); las
+    imágenes del HTML son píxeles de publicidad y no cuentan."""
+    salida: dict[str, tuple[str, list[Adjunto]]] = {}
     for i in range(0, len(ids), _POR_DETALLE):
         lote = "".join(f"<MessageID>{escape(x)}</MessageID>" for x in ids[i:i + _POR_DETALLE])
         raiz = llamar(cli, token, "GetMyMessages",
                       f"<DetailLevel>ReturnMessages</DetailLevel><MessageIDs>{lote}</MessageIDs>")
         for m in raiz.iter(f"{NS}Message"):
-            salida[_txt(m, "MessageID")] = texto_de_html(_txt(m, "Text"))
+            adjuntos = []
+            for media in m.iter(f"{NS}MessageMedia"):
+                url, nombre = _txt(media, "MediaURL"), _txt(media, "MediaName")
+                if url:
+                    adjuntos.append(Adjunto(tipo_adjunto("", nombre or url), url, nombre))
+            salida[_txt(m, "MessageID")] = (texto_de_html(_txt(m, "Text")), adjuntos)
     return salida
 
 

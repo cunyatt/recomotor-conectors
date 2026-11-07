@@ -33,6 +33,37 @@ class Capacidades:
     via: str
 
 
+IMAGEN, VIDEO, AUDIO, ARCHIVO = "imagen", "video", "audio", "archivo"
+_EXTENSIONES = {IMAGEN: (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"),
+                VIDEO: (".mp4", ".mov", ".webm", ".avi", ".3gp", ".mkv"),
+                AUDIO: (".mp3", ".ogg", ".opus", ".m4a", ".aac", ".wav", ".amr")}
+
+
+@dataclass
+class Adjunto:
+    tipo: str                 # IMAGEN | VIDEO | AUDIO | ARCHIVO
+    url: str
+    nombre: str = ""
+    local: str = ""           # ruta del fichero descargado (miniatura de imágenes)
+
+
+def tipo_adjunto(declarado: str = "", nombre_o_url: str = "", mime: str = "") -> str:
+    """Tipo común a partir de lo que dé la plataforma (``image``/``video``/``audio``,
+    el MIME o la extensión)."""
+    for valor in (declarado.lower(), mime.lower().split("/")[0]):
+        if valor in ("image", "imagen"):
+            return IMAGEN
+        if valor in ("video", "vídeo"):
+            return VIDEO
+        if valor == "audio":
+            return AUDIO
+    ruta = nombre_o_url.lower().split("?")[0]
+    for tipo, exts in _EXTENSIONES.items():
+        if ruta.endswith(exts):
+            return tipo
+    return ARCHIVO
+
+
 @dataclass
 class Mensaje:
     id_externo: str
@@ -41,6 +72,7 @@ class Mensaje:
     fecha: datetime           # siempre con zona horaria (UTC)
     autor: str = ""           # nombre de quien lo escribió, si la plataforma lo da
     original: dict[str, Any] = field(default_factory=dict, repr=False)
+    adjuntos: list[Adjunto] = field(default_factory=list)
 
 
 @dataclass

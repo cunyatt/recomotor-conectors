@@ -52,6 +52,14 @@ def _agrupar(cabs: list[et.Cabecera]) -> dict[str, list[et.Cabecera]]:
     return grupos
 
 
+def _resumen(detalle) -> str:
+    """Texto para la lista: el escrito o, si solo hay adjuntos, «[imagen]»…"""
+    if not detalle:
+        return ""
+    texto, adjuntos = detalle
+    return texto or " ".join(f"[{a.tipo}]" for a in adjuntos)
+
+
 def _pendiente(cabs: list[et.Cabecera]) -> bool:
     ultimo = cabs[-1]
     return ultimo.entrante and not ultimo.respondido
@@ -85,8 +93,8 @@ class ConectorEbay:
         grupos = _agrupar(self._cabeceras(cli, inicio))
         if not grupos:
             return []
-        textos = et.textos(cli, self._token(cli), [g[-1].message_id for g in grupos.values()])
-        return [self._conv(clave, cabs, textos.get(cabs[-1].message_id, ""))
+        det = et.detalles(cli, self._token(cli), [g[-1].message_id for g in grupos.values()])
+        return [self._conv(clave, cabs, _resumen(det.get(cabs[-1].message_id)))
                 for clave, cabs in grupos.items()]
 
     def _conv(self, clave: str, cabs: list[et.Cabecera], ultimo_texto: str) -> Conversacion:
@@ -121,12 +129,15 @@ class ConectorEbay:
         if not cabs:
             return []
         self._recordar_padre(conv, cabs)
-        textos = et.textos(cli, self._token(cli), [c.message_id for c in cabs])
-        return [Mensaje(id_externo=c.message_id,
-                        direccion=ENTRANTE if c.entrante else SALIENTE,
-                        texto=textos.get(c.message_id, ""), fecha=c.fecha,
-                        autor=c.comprador if c.entrante else "")
-                for c in cabs]
+        det = et.detalles(cli, self._token(cli), [c.message_id for c in cabs])
+        salida = []
+        for c in cabs:
+            texto, adjuntos = det.get(c.message_id, ("", []))
+            salida.append(Mensaje(id_externo=c.message_id,
+                                  direccion=ENTRANTE if c.entrante else SALIENTE,
+                                  texto=texto, fecha=c.fecha,
+                                  autor=c.comprador if c.entrante else "", adjuntos=adjuntos))
+        return salida
 
     # --- Escritura ------------------------------------------------------------
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:

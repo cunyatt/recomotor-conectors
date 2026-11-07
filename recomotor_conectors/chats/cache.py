@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from src.chats.modelo import (
+    Adjunto,
     Conversacion,
     Mensaje,
     fecha_iso,
@@ -53,8 +54,12 @@ def _msg(d: dict) -> Mensaje | None:
     fecha = fecha_iso(d.get("fecha"))
     if fecha is None or not d.get("id_externo"):
         return None
+    adjuntos = [Adjunto(tipo=str(a.get("tipo") or ""), url=str(a.get("url") or ""),
+                        nombre=str(a.get("nombre") or ""), local=str(a.get("local") or ""))
+                for a in d.get("adjuntos") or [] if isinstance(a, dict) and a.get("url")]
     return Mensaje(id_externo=str(d["id_externo"]), direccion=str(d.get("direccion") or ""),
-                   texto=str(d.get("texto") or ""), fecha=fecha, autor=str(d.get("autor") or ""))
+                   texto=str(d.get("texto") or ""), fecha=fecha, autor=str(d.get("autor") or ""),
+                   adjuntos=adjuntos)
 
 
 class CacheChats:

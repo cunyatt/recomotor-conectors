@@ -57,11 +57,13 @@ from src.chats.modelo import (
     ENTRANTE,
     SALIENTE,
     VIA_API,
+    Adjunto,
     Capacidades,
     Conversacion,
     Mensaje,
     fecha_epoch,
     fecha_iso,
+    tipo_adjunto,
 )
 from src.lib.credencials import appdata_dir, leer_json
 
@@ -231,11 +233,38 @@ class ConectorRespondio:
         crudos = sorted((x for x in items if x.get("messageId") is not None), key=orden)
         fechas = _fechas(crudos, fecha_iso(conv.extra.get("ultimo_entrante")),
                          conv.fecha_ultimo)
-        return [Mensaje(id_externo=str(m["messageId"]),
-                        direccion=ENTRANTE if m.get("traffic") == "incoming" else SALIENTE,
-                        texto=_texto(m.get("message") or {}), fecha=f,
-                        autor=_autor(m.get("sender") or {}, agentes), original=m)
-                for m, f in zip(crudos, fechas)]
+        salida = []
+        for m, f in zip(crudos, fechas):
+            msg = m.get("message") or {}
+            adjuntos = _adjuntos(msg)
+            salida.append(Mensaje(
+                id_externo=str(m["messageId"]),
+                direccion=ENTRANTE if m.get("traffic") == "incoming" else SALIENTE,
+                # Con adjunto, el texto es el pie (si lo hay); el adjunto se pinta aparte.
+                texto=str(msg.get("caption") or "") if adjuntos else _texto(msg), fecha=f,
+                autor=_autor(m.get("sender") or {}, agentes), original=m, adjuntos=adjuntos))
+        return salida
+
+    # --- Gestión de la conversación (pedido por el usuario 07/11/2026) ---------
+    def agentes(self, cli: httpx.Client) -> list[tuple[str, str, str]]:
+        """(id, nombre, equipo) de los agentes del espacio, por equipo y nombre."""
+        nombres = self._nombres_agentes(cli)
+        return sorted(((i, n or f"Agente {i}", self._equipos.get(i, "")) for i, n in
+                       nombres.items()), key=lambda x: (x[2] == "", x[2], x[1]))
+
+    def asignar(self, cli: httpx.Client, conv: Conversacion, agente_id: str | None) -> None:
+        """``POST /contact/{id}/conversation/assignee {assignee: userId | null}``
+        (documentado; null = quitar el asignado)."""
+        valor: int | str | None = None
+        if agente_id:
+            valor = int(agente_id) if str(agente_id).isdigit() else agente_id
+        self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/conversation/assignee",
+                    json={"assignee": valor})
+
+    def cerrar(self, cli: httpx.Client, conv: Conversacion) -> None:
+        """``POST /contact/{id}/conversation/status {status: "close"}`` (documentado)."""
+        self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/conversation/status",
+                    json={"status": "close"})
 
     # --- Escritura ------------------------------------------------------------
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
@@ -279,6 +308,22 @@ def _fechas(crudos: list[dict], ultimo_entrante: datetime | None,
     return [f or respaldo or ahora for f in salida]
 
 
+def _adjuntos(m: dict) -> list[Adjunto]:
+    """Visto de verdad 07/11/2026: ``{type: "attachment", attachment: {type image|audio|…,
+    url, fileName, mimeType, size, ext}}``; las URL (cdn.chatapi.net o S3) se abren sin
+    autenticación."""
+    if m.get("type") != "attachment":
+        return []
+    a = m.get("attachment") or {}
+    url = str(a.get("url") or "")
+    if not url:
+        return []
+    nombre = str(a.get("fileName") or "")
+    return [Adjunto(tipo=tipo_adjunto(str(a.get("type") or ""), nombre or url,
+                                      str(a.get("mimeType") or a.get("mime") or "")),
+                    url=url, nombre=nombre)]
+
+
 def _texto(m: dict) -> str:
     tipo = m.get("type") or ""
     if tipo == "unsupported":
@@ -289,8 +334,8 @@ def _texto(m: dict) -> str:
     if tipo == "text":
         return str(m.get("text") or "")
     if tipo == "attachment":
-        adj = m.get("attachment") or {}
-        return f"[{adj.get('type') or 'adjunto'}] {adj.get('fileName') or adj.get('url') or ''}"
+        adj = _adjuntos(m)
+        return f"[{adj[0].tipo if adj else 'adjunto'}]"
     if tipo == "whatsapp_template":
         return f"[plantilla {((m.get('template') or {}).get('name')) or ''}]"
     return f"[{tipo or 'mensaje'}]"
