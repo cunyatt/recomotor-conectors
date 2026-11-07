@@ -53,6 +53,7 @@ _MAX_PAGINAS = 20              # 1.000 conversaciones por consulta como mucho
 _TIMEOUT = 40.0
 URL_ANUNCIO = "https://www.ebay.es/itm/{}"
 PREFIJO_PREGUNTA = "pregunta-"   # conversaciones que vienen de la Trading API
+PREGUNTAS_DIAS = 14              # primera búsqueda de preguntas (sin ninguna en caché)
 
 
 def _iso(fecha: datetime) -> str:
@@ -76,6 +77,8 @@ class ConectorEbay:
         # nuevo y, sin él, los mensajes ya leídos se quedaban sin dirección (visto
         # de verdad 07/11/2026).
         self.usuario = usuario or ConectorEbay._deducido
+        # Las de eBay que ya hay en la caché (las pone el servicio antes de consultar).
+        self.conocidas: list[Conversacion] = []
 
     # --- HTTP -----------------------------------------------------------------
     def _pedir(self, cli: httpx.Client, metodo: str, ruta: str, **kwargs) -> httpx.Response:
@@ -153,31 +156,19 @@ class ConectorEbay:
                 break
         self._deducir_usuario(crudas)
         salida = [self._conv(c) for c in crudas if c.get("conversationId")]
-        # Preguntas de la Trading API que la Message API todavía no tiene.
-        inicio = desde or datetime.now(timezone.utc) - timedelta(days=14)
-        for p in et.preguntas(cli, self._sesion.token(cli), inicio):
-            if not self._ya_en_message_api(cli, p, salida):
+        # Preguntas de la Trading API que la Message API todavía no tiene. Su
+        # ventana va aparte: si la caché aún no tiene ninguna pregunta, se buscan
+        # las de PREGUNTAS_DIAS días (fallo real 07/11/2026: la última consulta de
+        # la Message API era posterior a la pregunta y no salía nunca).
+        ahora = datetime.now(timezone.utc)
+        hay_preguntas = any(c.id_externo.startswith(PREFIJO_PREGUNTA) for c in self.conocidas)
+        inicio = desde if (desde and hay_preguntas) else ahora - timedelta(days=PREGUNTAS_DIAS)
+        referencia = salida + [c for c in self.conocidas
+                               if not c.id_externo.startswith(PREFIJO_PREGUNTA)]
+        for p in et.preguntas(cli, self._sesion.token(cli), inicio, ahora):
+            if not _cubierta(p, referencia):
                 salida.append(self._conv_pregunta(p))
         return salida
-
-    def _ya_en_message_api(self, cli: httpx.Client, p: et.Pregunta,
-                           convs: list[Conversacion]) -> bool:
-        """¿La Message API ya tiene ESTA pregunta? (mismo comprador y anuncio, con un
-        mensaje igual o más nuevo). Si solo tiene una conversación antigua del mismo
-        anuncio, la pregunta nueva se muestra igualmente."""
-        def cubre(fecha: datetime | None) -> bool:
-            return bool(fecha and p.creada and fecha >= p.creada - timedelta(minutes=1))
-        for c in convs:
-            if c.extra.get("anuncio") == p.item_id and c.cliente == p.remitente and cubre(
-                    c.fecha_ultimo):
-                return True
-        if not (p.item_id and p.remitente):
-            return False
-        datos = self._pedir(cli, "GET", "/conversation", params={
-            "conversation_type": TIPO, "limit": "5", "reference_id": p.item_id,
-            "reference_type": "LISTING", "other_party_username": p.remitente}).json()
-        return any(cubre(fecha_iso((c.get("latestMessage") or {}).get("createdDate")))
-                   for c in datos.get("conversations") or [])
 
     def _conv_pregunta(self, p: et.Pregunta) -> Conversacion:
         ultimo = p.respuestas[-1] if p.respondida and p.respuestas else p.texto
@@ -290,6 +281,17 @@ class ConectorEbay:
             direccion=SALIENTE, texto=str(datos.get("messageBody") or texto),
             fecha=fecha_iso(datos.get("createdDate")) or ahora,
             autor=str(datos.get("senderUserName") or self.usuario), original=datos)
+
+
+def _cubierta(p: et.Pregunta, convs: list[Conversacion]) -> bool:
+    """¿La Message API ya tiene ESTA pregunta? Mismo comprador y anuncio con un
+    mensaje igual o más nuevo. Una conversación antigua del mismo anuncio no la
+    tapa."""
+    for c in convs:
+        if (c.extra.get("anuncio") == p.item_id and c.cliente == p.remitente and p.creada
+                and c.fecha_ultimo and c.fecha_ultimo >= p.creada - timedelta(minutes=1)):
+            return True
+    return False
 
 
 def _texto(m: dict) -> str:
