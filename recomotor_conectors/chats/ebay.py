@@ -39,6 +39,7 @@ PRIMERA_CONSULTA_DIAS = 14
 HILO_DIAS = 30                # lo que se lee al abrir una conversación
 URL_ANUNCIO = "https://www.ebay.es/itm/{}"
 URL_MENSAJES = "https://www.ebay.es/cnt/ViewMessage"
+TEXTO_SOLO_IMAGEN = "📷"     # eBay no acepta mensajes sin texto
 
 
 def clave_conversacion(comprador: str, item_id: str) -> str:
@@ -172,7 +173,10 @@ class ConectorEbay:
         token = self._token(cli)
         # Primero las imágenes a eBay Picture Services; si una falla, no se envía nada.
         subidas = [(et.subir_imagen(cli, token, r), r) for r in adjuntos]
-        # Solo imágenes = cuerpo vacío, en una sola llamada (como la web de eBay).
+        # Solo imágenes: AddMemberMessageRTQ exige texto («El mensaje no tiene texto»,
+        # visto de verdad 07/11/2026); se pone «📷» (decisión del usuario).
+        if not texto:
+            texto = TEXTO_SOLO_IMAGEN
         et.responder(cli, token, item, padre, comprador, texto,
                      [(url, r.name) for url, r in subidas])
         ahora = datetime.now(timezone.utc)
