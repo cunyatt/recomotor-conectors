@@ -345,6 +345,14 @@ class ConectorRespondio:
                        adjuntos=[Adjunto(t, u, r.name, local=str(r) if t == IMAGEN else "")
                                  for u, r, t in subidos])
 
+    def enviar_imagenes_url(self, cli: httpx.Client, conv: Conversacion,
+                            urls: list[str]) -> int:
+        """Imágenes ya públicas (p. ej. las del ERP en S3): un mensaje por imagen."""
+        for url in urls:
+            self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message", json={
+                "message": {"type": "attachment", "attachment": {"type": "image", "url": url}}})
+        return len(urls)
+
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
                   adjuntos: list | None = None) -> Mensaje:
         if adjuntos:
