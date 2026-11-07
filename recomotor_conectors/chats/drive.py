@@ -14,8 +14,9 @@ Drive API v3 (oficial), con el mismo OAuth que Gmail (``src.correo.gmail``, ámb
 - Subir: ``POST https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart``
   (multipart/related: metadatos JSON + el fichero) → ``{id}``.
 - Compartir: ``POST /drive/v3/files/{id}/permissions {role: reader, type: anyone}``.
-- Borrar: ``DELETE /drive/v3/files/{id}`` (a las ``HORAS_VIDA`` horas: respond.io lo
-  descarga unos segundos después de enviarlo).
+- Borrar: ``DELETE /drive/v3/files/{id}`` a las ``HORAS_VIDA`` horas (respond.io y
+  WhatsApp lo descargan en segundos). Como respond.io guarda nuestra URL, después
+  su web ya no lo enseña; VOTools sí, con la copia de ``chats_media``.
 
 Probado de punta a punta 07/11/2026: imagen subida desde VOTools a Drive,
 compartida y enviada por respond.io → «delivered» en el WhatsApp de prueba.
@@ -43,7 +44,7 @@ DESCARGA = "https://drive.usercontent.google.com/download?id={id}&export=downloa
 # imagen «inline» y sin esa cabecera. No es una API documentada.
 IMAGEN = "https://lh3.googleusercontent.com/d/{id}"
 REGISTRO = "chats_drive.json"
-HORAS_VIDA = 24
+HORAS_VIDA = 2               # decisión del usuario 07/11/2026: como mucho 2 horas
 _TIMEOUT = 120.0
 
 
