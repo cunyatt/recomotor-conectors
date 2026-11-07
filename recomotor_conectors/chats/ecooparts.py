@@ -26,6 +26,13 @@ sesión del backoffice (la misma de ``src.marketplaces.ecooparts``):
   Confirmado con un envío real a un cliente de pruebas (07/11/2026): sale como
   el agente («RECOMOTOR #…») y la conversación pasa a estado 1 (respondida).
 
+Archivos (de ``main.min.js``, ``SBF.upload`` + ``SBChat.uploadResponse``): se suben
+con ``POST /chat/include/upload.php`` (multipart, solo el campo ``file``; vale con
+las cookies) -> ``["success", url]`` (o ``["success", "extension_error"]``). El
+adjunto es ``[nombre, url]`` con el nombre = final de la URL, y va en
+``send-message`` como ``attachments[0][]=nombre&attachments[0][]=url`` (como lo
+serializa jQuery). Máximo 64 MB (``max_file_size`` de la cuenta).
+
 Las respuestas automáticas del bot no se enseñan: son siempre el mismo texto y,
 como llegan después del mensaje del cliente, harían parecer respondida una
 conversación pendiente.
@@ -35,14 +42,18 @@ from __future__ import annotations
 
 import html
 import json
+import mimetypes
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
 from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
+    ARCHIVO,
     ENTRANTE,
+    IMAGEN,
     SALIENTE,
     VIA_API,
     Adjunto,
@@ -54,6 +65,10 @@ from src.chats.modelo import (
 
 BASE = "https://ecooparts.com"
 AJAX = f"{BASE}/chat/include/ajax.php"
+SUBIDA = f"{BASE}/chat/include/upload.php"
+EXTENSIONES_ENVIO = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf")
+MAX_ADJUNTOS = 10
+MAX_BYTES_ADJUNTO = 64 * 1024 * 1024
 URL_MENSAJES = f"{BASE}/backoffice/?pag=msg"
 VENTANA_DIAS = 14          # conversaciones con actividad en estos días (las pendientes siempre)
 MAX_TEXTO = 4000
@@ -109,7 +124,8 @@ def escapar(texto: str) -> str:
 class ConectorEcooparts:
     clave = "ecooparts"
     nombre = "Ecooparts"
-    capacidades = Capacidades(leer=True, responder=True, via=VIA_API)
+    capacidades = Capacidades(leer=True, responder=True, via=VIA_API,
+                              adjuntos=(IMAGEN, ARCHIVO))
     instantanea = True   # cada consulta devuelve la bandeja entera (ventana de días)
 
     def __init__(self, sesion=None, crear_cliente=None) -> None:
@@ -223,12 +239,49 @@ class ConectorEcooparts:
         return salida
 
     # --- Responder -----------------------------------------------------------
+    def _subir(self, ruta: Path) -> tuple[str, str]:
+        """Sube un archivo como la web y devuelve el adjunto (nombre, url)."""
+        if not self._sb_login:
+            self._entrar()
+        mime = mimetypes.guess_type(ruta.name)[0] or "application/octet-stream"
+        try:
+            r = self._ec._post_multipart(
+                self._cliente(), SUBIDA, {}, "file", ruta.name, ruta.read_bytes(), mime,
+                {**self._ec._HEADERS_BASE, "X-Requested-With": "XMLHttpRequest",
+                 "Referer": f"{BASE}/chat/admin.php"}, 120)
+        except self._ec._HTTP_ERRORS as e:
+            raise ChatConectorError(f"Ecooparts: error de red subiendo {ruta.name}: {e}") from None
+        try:
+            datos = json.loads(r.text)
+        except ValueError:
+            raise ChatConectorError(f"Ecooparts: no se ha podido subir {ruta.name} "
+                                    f"(HTTP {r.status_code}).") from None
+        if not (isinstance(datos, list) and len(datos) > 1 and datos[0] == "success"):
+            raise ChatConectorError(f"Ecooparts: no se ha podido subir {ruta.name}: "
+                                    f"{str(datos)[:150]}")
+        if datos[1] == "extension_error":
+            raise ValueError(f"{ruta.name}: Ecooparts no admite este tipo de archivo.")
+        url = str(datos[1])
+        return url.rsplit("/", 1)[-1], url
+
+    @staticmethod
+    def _validar_adjuntos(rutas: list[Path]) -> None:
+        if len(rutas) > MAX_ADJUNTOS:
+            raise ValueError(f"Como mucho {MAX_ADJUNTOS} archivos por mensaje.")
+        for r in rutas:
+            if r.suffix.lower() not in EXTENSIONES_ENVIO:
+                raise ValueError(f"{r.name}: en Ecooparts solo imágenes y PDF.")
+            if not r.is_file():
+                raise ValueError(f"No se encuentra {r}.")
+            if r.stat().st_size > MAX_BYTES_ADJUNTO:
+                raise ValueError(f"{r.name} pasa de 64 MB (límite de Ecooparts).")
+
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
                   adjuntos=None) -> Mensaje:
-        if adjuntos:
-            raise ValueError("Ecooparts: enviar archivos todavía no está disponible.")
+        rutas = [Path(a) for a in adjuntos or []]
+        self._validar_adjuntos(rutas)
         texto = (texto or "").strip()
-        if not texto:
+        if not texto and not rutas:
             raise ValueError("El mensaje está vacío.")
         if len(texto) > MAX_TEXTO:
             raise ValueError(f"Ecooparts: como mucho {MAX_TEXTO} caracteres.")
@@ -236,8 +289,27 @@ class ConectorEcooparts:
         if not cliente:
             self.mensajes(cli, conv)
             cliente = conv.extra.get("user_id") or ""
+        subidos = [(self._subir(r), r) for r in rutas]   # todos antes de enviar nada
+        campos = {f"attachments[{i}][]": [nombre, url]
+                  for i, ((nombre, url), _r) in enumerate(subidos)}
         self._llamar("send-message", conversation_id=conv.id_externo, message=escapar(texto),
                      conversation_status_code="false", queue="false", payload="false",
-                     recipient_id=cliente)
+                     recipient_id=cliente, **campos)
         ahora = datetime.now(timezone.utc)
-        return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, texto, ahora, autor="VOTools")
+        adjuntos_msg = []
+        for (nombre, url), r in subidos:
+            tipo = tipo_adjunto("", nombre)
+            adjuntos_msg.append(Adjunto(tipo, url if url.startswith("http") else f"{BASE}{url}",
+                                        nombre, local=str(r) if tipo == IMAGEN else ""))
+        return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, texto, ahora, autor="VOTools",
+                       adjuntos=adjuntos_msg)
+
+
+_RE_ID_PIEZA = re.compile(r"\s*(\d{4,})\s*-")
+
+
+def id_pieza(conv: Conversacion) -> str:
+    """Las conversaciones de un anuncio llevan en el título «<id> - <pieza>»: ese id
+    es el ``id_referencia_plataforma`` de la pieza en el ERP (usuario 07/11/2026)."""
+    m = _RE_ID_PIEZA.match(conv.referencia or "")
+    return m.group(1) if m else ""
