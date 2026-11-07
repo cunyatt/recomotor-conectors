@@ -16,13 +16,26 @@ Documentación (OpenAPI de developers.respond.io, leída 07/11/2026):
   ``{messageId}``; sin ``channelId`` sale por el último canal usado.
 - ``GET /space/user`` → nombres de los agentes (``sender.userId``).
 
-La API NO tiene «listar conversaciones» ni orden por último mensaje. Se toman
-como conversaciones abiertas los contactos con asignado (los workflows del
-espacio desasignan al cerrar) y, de cada uno, sus canales dicen si el último
-mensaje es del cliente. **No confirmado contra la API real** (falta el token):
-el filtro ``assigneeUserId exists``, el orden de ``message/list``, la fecha de
-cada mensaje (solo hay ``status[].timestamp``; segundos o milisegundos) y el
-enlace a la bandeja web.
+La API NO tiene «listar conversaciones»: se piden los contactos con la
+conversación abierta y, de cada uno, sus canales dicen si el último mensaje es
+del cliente.
+
+Comprobado de verdad (solo lectura, 07/11/2026, espacio 224963):
+
+- ``contact/list`` va ordenado por fecha de ALTA del contacto, no por último
+  mensaje (un cliente antiguo que vuelve a escribir queda muy abajo).
+- Filtro por estado: ``{field: "status", operator: "isEqualTo", value: "open"}``
+  funciona aunque la tabla de la documentación solo diga exists/doesNotExist;
+  la API valida los valores open | pending | closed | done | snoozed | blocked.
+  Los contactos «con asignado» NO sirven: de 28 abiertas, 13 sin asignar.
+- Con ``exists`` el ``value`` tiene que ir a ``null`` (sin él, 400).
+- ``message/list`` llega del más nuevo al más viejo; los ENTRANTES no traen
+  ``status`` (sin fecha); los nuestros, ``status[].timestamp`` en milisegundos.
+  La hora de los entrantes se estima con los vecinos; la del último entrante
+  es exacta (``lastIncomingMessageTime`` del canal). ``sender.source`` del
+  cliente = ``contact``.
+
+Sin confirmar: el enlace a la bandeja web.
 
 Credenciales de ESTE PC (decisión del usuario 07/11/2026: cada PC a mano, NO
 van en el paquete del instalador porque dan acceso a todos los WhatsApp):
@@ -45,6 +58,7 @@ from src.chats.modelo import (
     Conversacion,
     Mensaje,
     fecha_epoch,
+    fecha_iso,
 )
 from src.lib.credencials import appdata_dir, leer_json
 
@@ -55,10 +69,12 @@ URL_BANDEJA = "https://app.respond.io/space/{espacio}/inbox/{contacto}"  # no co
 _LIMITE_CONTACTOS = 100
 _LIMITE_MENSAJES = 50
 _MAX_PAGINAS = 10
+_MAX_PAGINAS_MENSAJES = 4      # los 200 más recientes (llegan del más nuevo al más viejo)
 _TIMEOUT = 40.0
 _ESPERA_MAX = 10.0             # segundos como mucho por un 429
-FILTRO_ABIERTAS = {"$and": [{"category": "contactField", "field": "assigneeUserId",
-                             "operator": "exists"}]}
+ESTADOS_ABIERTOS = ("open", "pending")
+FILTRO_ABIERTAS = {"$or": [{"category": "contactField", "field": "status",
+                            "operator": "isEqualTo", "value": v} for v in ESTADOS_ABIERTOS]}
 
 _ORIGEN = {"ai_agent": "Agente IA", "workflow": "Automatización", "broadcast": "Difusión",
            "api": "API", "echo": "WhatsApp (móvil / otra app)"}
@@ -115,9 +131,10 @@ class ConectorRespondio:
             return r.json() if r.content else {}
         raise ChatConectorError("respond.io: demasiadas peticiones; prueba en un minuto.")
 
-    def _paginas(self, cli: httpx.Client, metodo: str, url: str, **kwargs) -> list[dict]:
+    def _paginas(self, cli: httpx.Client, metodo: str, url: str, maximo: int = _MAX_PAGINAS,
+                 **kwargs) -> list[dict]:
         items: list[dict] = []
-        for _ in range(_MAX_PAGINAS):
+        for _ in range(maximo):
             datos = self._pedir(cli, metodo, url, **kwargs)
             items.extend(datos.get("items") or [])
             siguiente = (datos.get("pagination") or {}).get("next")
@@ -176,11 +193,14 @@ class ConectorRespondio:
             ultima_direccion=direccion,
             estado_plataforma=str(c.get("status") or ""),
             url_portal=URL_BANDEJA.format(espacio=self.espacio, contacto=c["id"]),
-            extra={"asignado": quien} if quien else {},
+            extra={k: v for k, v in (("asignado", quien),
+                                     ("ultimo_entrante", entrante.isoformat() if entrante
+                                      else "")) if v},
         )
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
         items = self._paginas(cli, "GET", f"/contact/id:{conv.id_externo}/message/list",
+                              maximo=_MAX_PAGINAS_MENSAJES,
                               params={"limit": str(_LIMITE_MENSAJES)})
         agentes = self._nombres_agentes(cli)
 
@@ -190,21 +210,14 @@ class ConectorRespondio:
             except (TypeError, ValueError):
                 return 0
 
-        salida: list[Mensaje] = []
-        previa: datetime | None = None
-        for m in sorted((x for x in items if x.get("messageId") is not None), key=orden):
-            fechas = [f for f in (fecha_epoch(s.get("timestamp")) for s in m.get("status") or [])
-                      if f]
-            # Sin fecha propia (p. ej. entrantes sin «status»): la del anterior.
-            fecha = min(fechas) if fechas else (previa or conv.fecha_ultimo
-                                                or datetime.now(timezone.utc))
-            previa = fecha
-            salida.append(Mensaje(
-                id_externo=str(m["messageId"]),
-                direccion=ENTRANTE if m.get("traffic") == "incoming" else SALIENTE,
-                texto=_texto(m.get("message") or {}),
-                fecha=fecha, autor=_autor(m.get("sender") or {}, agentes), original=m))
-        return salida
+        crudos = sorted((x for x in items if x.get("messageId") is not None), key=orden)
+        fechas = _fechas(crudos, fecha_iso(conv.extra.get("ultimo_entrante")),
+                         conv.fecha_ultimo)
+        return [Mensaje(id_externo=str(m["messageId"]),
+                        direccion=ENTRANTE if m.get("traffic") == "incoming" else SALIENTE,
+                        texto=_texto(m.get("message") or {}), fecha=f,
+                        autor=_autor(m.get("sender") or {}, agentes), original=m)
+                for m, f in zip(crudos, fechas)]
 
     # --- Escritura ------------------------------------------------------------
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
@@ -219,8 +232,39 @@ class ConectorRespondio:
                        original=datos)
 
 
+def _fechas(crudos: list[dict], ultimo_entrante: datetime | None,
+            respaldo: datetime | None) -> list[datetime]:
+    """Fecha de cada mensaje (en orden). Los nuestros la traen en ``status``; los
+    entrantes no: los últimos entrantes (después del último fechado) toman
+    ``lastIncomingMessageTime`` del canal, y el resto la del vecino más cercano
+    (anterior y, si no hay, posterior)."""
+    propias: list[datetime | None] = []
+    for m in crudos:
+        fs = [f for f in (fecha_epoch(s.get("timestamp")) for s in m.get("status") or []) if f]
+        propias.append(min(fs) if fs else None)
+    ultimo_fechado = max((i for i, f in enumerate(propias) if f), default=-1)
+    salida: list[datetime | None] = list(propias)
+    if ultimo_entrante:
+        for i in range(ultimo_fechado + 1, len(crudos)):
+            salida[i] = ultimo_entrante
+    previa = None
+    for i, f in enumerate(salida):          # hacia delante
+        if f is None:
+            salida[i] = previa
+        previa = salida[i]
+    siguiente = None
+    for i in range(len(salida) - 1, -1, -1):   # los primeros sin fecha: la del siguiente
+        if salida[i] is None:
+            salida[i] = siguiente
+        siguiente = salida[i]
+    ahora = datetime.now(timezone.utc)
+    return [f or respaldo or ahora for f in salida]
+
+
 def _texto(m: dict) -> str:
     tipo = m.get("type") or ""
+    if tipo == "unsupported":
+        return "[mensaje que respond.io no puede mostrar]"
     if tipo == "text":
         return str(m.get("text") or "")
     if tipo == "attachment":

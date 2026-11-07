@@ -119,7 +119,9 @@ def fusionar_mensajes(existentes: list[Mensaje], nuevos: list[Mensaje]) -> list[
     por_id: dict[str, Mensaje] = {m.id_externo: m for m in existentes}
     for m in nuevos:
         por_id[m.id_externo] = m
-    return sorted(por_id.values(), key=lambda m: m.fecha)
+    # A igual fecha (respond.io estima la de los entrantes) desempata el id:
+    # numérico y creciente en respond.io («9» < «10» por longitud y luego texto).
+    return sorted(por_id.values(), key=lambda m: (m.fecha, len(m.id_externo), m.id_externo))
 
 
 def fusionar_conversaciones(existentes: list[Conversacion],

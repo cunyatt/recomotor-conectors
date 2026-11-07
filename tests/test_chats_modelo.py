@@ -46,6 +46,11 @@ def test_mensaje_repetido_no_se_duplica():
     assert fusionar_mensajes(unidos, nuevos) == unidos
 
 
+def test_misma_fecha_desempata_por_id_numerico():
+    unidos = fusionar_mensajes([_m("10", 0), _m("9", 0)], [_m("100", 0)])
+    assert [m.id_externo for m in unidos] == ["9", "10", "100"]
+
+
 def test_conversaciones_sin_duplicar_por_plataforma_e_id():
     a = _c("1", 0)
     b = _c("1", 0, plataforma="ebay")   # mismo id en otra plataforma: es otra
