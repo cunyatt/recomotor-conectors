@@ -49,6 +49,7 @@ import mimetypes
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlencode
 
 import httpx
 
@@ -116,6 +117,16 @@ def _nombre(d: dict) -> str:
                                 str(d.get("last_name") or "").strip()) if x)
 
 
+def formulario(campos: dict) -> str:
+    """Cuerpo ``application/x-www-form-urlencoded`` como lo arma jQuery: una lista
+    repite el campo (``language[]=es&language[]=admin``)."""
+    pares = []
+    for clave, valor in campos.items():
+        for v in (valor if isinstance(valor, (list, tuple)) else [valor]):
+            pares.append((clave, "" if v is None else str(v)))
+    return urlencode(pares)
+
+
 def escapar(texto: str) -> str:
     """Como ``SBF.escape`` de la web."""
     for viejo, nuevo in (("<", "&lt;"), ("javascript:", ""), ("onload=", ""),
@@ -176,12 +187,21 @@ class ConectorEcooparts:
         for intento in range(2):
             if not self._sb_login:
                 self._entrar()
-            cuerpo = {"function": funcion, "login-cookie": self._sb_login,
-                      "user_id": self._agente, "language[]": ["es", "admin"], **datos}
+            cuerpo = formulario({"function": funcion, "login-cookie": self._sb_login,
+                                 "user_id": self._agente, "language[]": ["es", "admin"],
+                                 **datos})
+            cli = self._cliente()
+            cabeceras = {**self._ec._HEADERS_BASE, "X-Requested-With": "XMLHttpRequest",
+                         "Referer": f"{BASE}/chat/admin.php",
+                         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"}
             try:
-                r = self._cliente().post(AJAX, data=cuerpo, headers={
-                    **self._ec._HEADERS_BASE, "X-Requested-With": "XMLHttpRequest",
-                    "Referer": f"{BASE}/chat/admin.php"})
+                # curl-cffi convierte una lista en su texto («['a', 'b']»): el cuerpo
+                # se arma aquí, igual que jQuery (bug real 07/11/2026: los adjuntos
+                # llegaron como texto).
+                if self._ec._es_curl_cffi(cli):
+                    r = cli.post(AJAX, data=cuerpo, headers=cabeceras)
+                else:
+                    r = cli.post(AJAX, content=cuerpo, headers=cabeceras)
             except self._ec._HTTP_ERRORS as e:
                 raise ChatConectorError(f"Ecooparts: error de red: {e}") from None
             texto = r.text.strip()
