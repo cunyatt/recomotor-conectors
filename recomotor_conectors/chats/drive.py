@@ -37,6 +37,11 @@ from src.lib.credencials import appdata_dir
 API = "https://www.googleapis.com/drive/v3"
 SUBIDA = "https://www.googleapis.com/upload/drive/v3/files"
 DESCARGA = "https://drive.usercontent.google.com/download?id={id}&export=download"
+# Imágenes: el servidor de imágenes de Google. Visto de verdad 07/11/2026: la URL de
+# DESCARGA lleva «Cross-Origin-Resource-Policy: same-site» y la web de respond.io
+# (que no copia el archivo, guarda nuestra URL) la pintaba rota; esta da la misma
+# imagen «inline» y sin esa cabecera. No es una API documentada.
+IMAGEN = "https://lh3.googleusercontent.com/d/{id}"
 REGISTRO = "chats_drive.json"
 HORAS_VIDA = 24
 _TIMEOUT = 120.0
@@ -111,7 +116,8 @@ class DriveTemporal:
             raise ChatConectorError("Google Drive: no deja compartir el archivo con enlace "
                                     f"(HTTP {p.status_code}); puede que la empresa lo tenga "
                                     "bloqueado en Workspace.")
-        return DESCARGA.format(id=fid)
+        es_imagen = tipo.startswith("image/")
+        return (IMAGEN if es_imagen else DESCARGA).format(id=fid)
 
     def limpiar(self, cli: httpx.Client, ahora: datetime | None = None) -> int:
         """Borra de Drive lo subido hace más de ``HORAS_VIDA`` horas. Devuelve cuántos."""
