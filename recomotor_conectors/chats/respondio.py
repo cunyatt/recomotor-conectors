@@ -47,16 +47,22 @@ van en el paquete del instalador porque dan acceso a todos los WhatsApp):
 
 from __future__ import annotations
 
+import mimetypes
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 
 from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
+    ARCHIVO,
+    AUDIO,
     ENTRANTE,
+    IMAGEN,
     SALIENTE,
     VIA_API,
+    VIDEO,
     Adjunto,
     Capacidades,
     Conversacion,
@@ -78,6 +84,11 @@ _MAX_PAGINAS_MENSAJES = 4      # los 200 más recientes (llegan del más nuevo a
 _TIMEOUT = 40.0
 _ESPERA_MAX = 10.0             # segundos como mucho por un 429
 ESTADOS_ABIERTOS = ("open", "pending")
+MAX_ADJUNTOS = 5
+MAX_BYTES_ADJUNTO = 16 * 1024 * 1024   # vídeos de WhatsApp: 16 MB
+EXTENSIONES_ENVIO = (".jpg", ".jpeg", ".png", ".webp", ".mp4", ".3gp", ".mp3", ".ogg",
+                     ".opus", ".m4a", ".aac", ".amr", ".pdf")
+_TIPO_RIO = {IMAGEN: "image", VIDEO: "video", AUDIO: "audio", ARCHIVO: "file"}
 FILTRO_ABIERTAS = {"$or": [{"category": "contactField", "field": "status",
                             "operator": "isEqualTo", "value": v} for v in ESTADOS_ABIERTOS]}
 
@@ -97,13 +108,15 @@ def cargar_credenciales() -> tuple[str, str]:
 class ConectorRespondio:
     clave = "respondio"
     nombre = "WhatsApp (respond.io)"
-    capacidades = Capacidades(leer=True, responder=True, via=VIA_API)
+    capacidades = Capacidades(leer=True, responder=True, via=VIA_API,
+                              adjuntos=(IMAGEN, VIDEO, AUDIO, ARCHIVO))
     instantanea = True   # cada consulta devuelve TODAS las abiertas: las que faltan se cerraron
 
     def __init__(self, credenciales: tuple[str, str] | None = None,
-                 dormir=time.sleep) -> None:
+                 dormir=time.sleep, alojamiento=None) -> None:
         self._token, self.espacio = credenciales or cargar_credenciales()
         self._dormir = dormir
+        self._alojamiento = alojamiento   # DriveTemporal (se crea al primer envío)
         self._usuarios: dict[str, str] | None = None   # id agente → nombre
         self._equipos: dict[str, str] = {}             # id agente → nombre del equipo
 
@@ -267,12 +280,48 @@ class ConectorRespondio:
                     json={"status": "close"})
 
     # --- Escritura ------------------------------------------------------------
+    def _drive(self):
+        if self._alojamiento is None:
+            from src.chats.drive import DriveTemporal
+            self._alojamiento = DriveTemporal()
+        return self._alojamiento
+
+    def _enviar_adjuntos(self, cli: httpx.Client, conv: Conversacion, texto: str,
+                         rutas: list[Path]) -> Mensaje:
+        """Archivos por enlace público temporal de Google Drive (la API de respond.io
+        solo acepta URL; ver ``src.chats.drive``). Primero se suben todos: si uno
+        falla no se envía nada. Luego el texto (si hay) y un mensaje por archivo."""
+        if len(rutas) > MAX_ADJUNTOS:
+            raise ValueError(f"Como mucho {MAX_ADJUNTOS} archivos por mensaje.")
+        for r in rutas:
+            if r.suffix.lower() not in EXTENSIONES_ENVIO:
+                raise ValueError(f"{r.name}: WhatsApp no admite este tipo de archivo.")
+            if not r.is_file():
+                raise ValueError(f"No se encuentra {r}.")
+            if r.stat().st_size > MAX_BYTES_ADJUNTO:
+                raise ValueError(f"{r.name} pasa de 16 MB (límite de WhatsApp).")
+        drive = self._drive()
+        subidos = []
+        for r in rutas:
+            mime = mimetypes.guess_type(r.name)[0] or "application/octet-stream"
+            tipo = tipo_adjunto("", r.name, mime)
+            subidos.append((drive.subir(cli, r, mime), r, tipo))
+        ruta_msg = f"/contact/id:{conv.id_externo}/message"
+        if texto:
+            self._pedir(cli, "POST", ruta_msg, json={"message": {"type": "text", "text": texto}})
+        for url, r, tipo in subidos:
+            self._pedir(cli, "POST", ruta_msg, json={"message": {
+                "type": "attachment", "attachment": {"type": _TIPO_RIO[tipo], "url": url}}})
+        ahora = datetime.now(timezone.utc)
+        return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, texto, ahora, autor="VOTools",
+                       adjuntos=[Adjunto(t, u, r.name, local=str(r) if t == IMAGEN else "")
+                                 for u, r, t in subidos])
+
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
                   adjuntos: list | None = None) -> Mensaje:
         if adjuntos:
-            # La API solo acepta una URL pública propia (S3, GCS…): pendiente de dónde
-            # alojarlas (07/11/2026).
-            raise ChatConectorError("respond.io: enviar archivos todavía no está disponible.")
+            return self._enviar_adjuntos(cli, conv, (texto or "").strip(),
+                                         [Path(a) for a in adjuntos])
         texto = (texto or "").strip()
         if not texto:
             raise ValueError("El mensaje está vacío.")
