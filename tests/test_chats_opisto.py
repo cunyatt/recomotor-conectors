@@ -145,3 +145,22 @@ def test_fechas_de_opisto():
     assert op.fecha("2026-11-08T12:11:35.080649+01:00") == datetime(
         2026, 11, 8, 11, 11, 35, 80649, tzinfo=timezone.utc)
     assert op.fecha("") is None and op.fecha("ayer") is None
+
+
+def test_cerrar_la_segunda_del_dia_copia_lo_que_referencia_de_la_primera():
+    """Visto de verdad: el filtro va por días y la 2.ª consulta del día apunta (z:Ref) a
+    objetos escritos en la 1.ª. Se copian dentro y se renumera desde 4."""
+    primera = _consulta(2, 111, AHORA)
+    segunda = _consulta(40, 222, AHORA, ref_fuera=True).replace('z:Ref="10"', 'z:Ref="5"')
+    lista = ET.fromstring(_array("RequestBase", [primera, segunda]))
+    cuerpo = op.cuerpo_cerrar(6245, lista[1], lista).decode()
+    raiz = ET.fromstring(cuerpo)
+    arg = raiz.find(f"{{{op.NS_SERVICES}}}Arguments")[1]
+    anio = next(e for e in arg.iter() if op._loc(e.tag) == "Annee")
+    assert anio.get(f"{{{Z}}}Ref") is None and anio.text == "Dupont"   # objeto copiado
+    vistos = set()
+    for e in raiz.iter():
+        assert e.get(f"{{{Z}}}Ref") in (None, *vistos)                 # definido antes
+        if e.get(f"{{{Z}}}Id"):
+            vistos.add(e.get(f"{{{Z}}}Id"))
+    assert sorted(int(i) for i in vistos) == list(range(1, len(vistos) + 1))

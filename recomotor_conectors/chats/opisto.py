@@ -39,12 +39,13 @@ NS_I = "http://www.w3.org/2001/XMLSchema-instance"
 _ASM = "SharedLibrary, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
 _ZID, _ZREF = f"{{{NS_Z}}}Id", f"{{{NS_Z}}}Ref"
 
-VENTANA_DIAS = 60            # consultas abiertas con actividad en estos días
+# Consultas de estos días: con 30, las abiertas son justo las que cuenta
+# ``CountInformationRequest`` (14 = 14, visto de verdad 08/11/2026).
+VENTANA_DIAS = 30
 POR_PAGINA = 25
 MAX_PAGINAS = 8
 MAX_TEXTO = 4000
 CERRADA = "Acknowledged"
-_MARGEN_CERRAR = timedelta(seconds=1)
 
 
 def _loc(tag: str) -> str:
@@ -132,28 +133,61 @@ def cuerpo_responder(casse: int, consulta: str, texto: str) -> bytes:
     return envoltorio("PostMessage", [_int(casse, 3), _int(int(consulta), 4), _str(texto, 5)], 6)
 
 
-def cuerpo_cerrar(casse: int, consulta: ET.Element) -> bytes:
+_INCOMPLETA = "Opisto: la consulta no ha llegado completa; ciérrala en Opisto Connect."
+
+
+def autocontenida(lista: ET.Element, consulta: ET.Element) -> ET.Element:
+    """Copia de ``consulta`` sin ``z:Ref`` a objetos de fuera.
+
+    En la lista, cada objeto repetido se escribe una vez (``z:Id``) y luego se
+    referencia (``z:Ref``); las consultas a partir de la segunda apuntan a objetos
+    de las anteriores (visto de verdad 08/11/2026). Como haría el serializador de
+    .NET con la consulta sola: la primera referencia a algo de fuera pasa a ser el
+    objeto entero (con la etiqueta de quien lo referencia) y las siguientes se
+    quedan como referencia. Lanza si falta algún objeto."""
+    definiciones = {e.get(_ZID): e for e in lista.iter() if e.get(_ZID)}
+    copia = copy.deepcopy(consulta)
+    definidos: set[str] = set()
+
+    def recorrer(nodo: ET.Element) -> None:
+        for i, hijo in enumerate(list(nodo)):
+            ref = hijo.get(_ZREF)
+            if ref and ref not in definidos:
+                original = definiciones.get(ref)
+                if original is None:
+                    raise ChatConectorError(_INCOMPLETA)
+                nuevo = copy.deepcopy(original)
+                nuevo.tag, nuevo.tail = hijo.tag, hijo.tail
+                nodo[i] = hijo = nuevo
+            if hijo.get(_ZID):
+                definidos.add(hijo.get(_ZID))
+            recorrer(hijo)
+
+    if copia.get(_ZID):
+        definidos.add(copia.get(_ZID))
+    recorrer(copia)
+    return copia
+
+
+def cuerpo_cerrar(casse: int, consulta: ET.Element, lista: ET.Element | None = None) -> bytes:
     """``UpdateRequest`` con la consulta tal cual + ``CasseState`` = Acknowledged.
 
-    ``consulta`` tiene que ser autocontenida (ningún ``z:Ref`` a algo de fuera): en
-    la lista, las consultas siguientes a la primera apuntan a datos de las
-    anteriores (visto de verdad), así que se pide sola (``cerrar``). Sus ``z:Id``
-    se corren para dejar sitio a los del envoltorio (en la captura: +2)."""
-    arg = copy.deepcopy(consulta)
-    ids = {e.get(_ZID) for e in arg.iter() if e.get(_ZID)}
-    fuera = {e.get(_ZREF) for e in arg.iter() if e.get(_ZREF)} - ids
-    if fuera:
-        raise ChatConectorError("Opisto: la consulta no ha llegado completa; ciérrala en "
-                                "Opisto Connect.")
-    primero = int(arg.get(_ZID) or 0)
-    if not primero or not ids:
+    Los ``z:Id`` se numeran seguidos desde 4 (1-3 son del envoltorio), como en la
+    captura (allí salen los de la lista +2)."""
+    arg = autocontenida(lista if lista is not None else consulta, consulta)
+    if not arg.get(_ZID):
         raise ChatConectorError("Opisto: consulta sin identificadores; ciérrala en Opisto "
                                 "Connect.")
-    salto = 4 - primero
+    nuevos: dict[str, str] = {}
     for e in arg.iter():
-        for atr in (_ZID, _ZREF):
-            if e.get(atr):
-                e.set(atr, str(int(e.get(atr)) + salto))
+        if e.get(_ZID):
+            nuevos[e.get(_ZID)] = str(len(nuevos) + 4)
+            e.set(_ZID, nuevos[e.get(_ZID)])
+    for e in arg.iter():
+        if e.get(_ZREF):
+            if e.get(_ZREF) not in nuevos:
+                raise ChatConectorError(_INCOMPLETA)
+            e.set(_ZREF, nuevos[e.get(_ZREF)])
     estado = _hijo(arg, "CasseState")
     if estado is None:
         estado = ET.Element(f"{{{NS_EXCHANGE}}}CasseState")
@@ -217,9 +251,11 @@ class ConectorOpisto:
         except (self._oc.SesionOpistoError, httpx.HTTPError) as e:
             raise ChatConectorError(f"Opisto: {e}") from None
 
+    def _lista(self, cli: httpx.Client, desde: datetime, hasta: datetime) -> ET.Element:
+        return self._llamar(cli, "GetInformationRequests", cuerpo_lista(self._casse, desde, hasta))
+
     def _consultas(self, cli: httpx.Client, desde: datetime, hasta: datetime) -> list[ET.Element]:
-        return list(self._llamar(cli, "GetInformationRequests",
-                                 cuerpo_lista(self._casse, desde, hasta)))
+        return list(self._lista(cli, desde, hasta))
 
     def _hilo(self, cli: httpx.Client, consulta: str) -> list[tuple[datetime, bool, bool, str]]:
         salida = []
@@ -290,15 +326,19 @@ class ConectorOpisto:
                        autor="VOTools")
 
     def cerrar(self, cli: httpx.Client, conv: Conversacion) -> None:
-        """Como «cerrar» en Opisto Connect. La consulta se vuelve a pedir SOLA (lista
-        de su fecha de creación ± 1 s) para que llegue completa, sin referencias."""
+        """Como «cerrar» en Opisto Connect. La consulta se vuelve a leer al momento: la
+        lista de su día (el filtro de Opisto va por días enteros, visto de verdad)."""
         creada = fecha(str(conv.extra.get("creacion") or ""))
         if creada is None:
             raise ChatConectorError("Opisto: falta la fecha de la consulta; pulsa «Actualizar».")
-        lista = self._consultas(cli, creada - _MARGEN_CERRAR, creada + _MARGEN_CERRAR)
-        if not lista or _txt(lista[0], "Id") != conv.id_externo:
-            raise ChatConectorError("Opisto: no se ha podido leer la consulta sola; ciérrala en "
-                                    "Opisto Connect.")
-        raiz = self._llamar(cli, "UpdateRequest", cuerpo_cerrar(self._casse, lista[0]))
+        lista = self._lista(cli, creada - timedelta(seconds=1), creada + timedelta(seconds=1))
+        consulta = next((c for c in lista if _txt(c, "Id") == conv.id_externo), None)
+        if consulta is None:
+            raise ChatConectorError("Opisto: no se ha encontrado la consulta; pulsa "
+                                    "«Actualizar».")
+        if _txt(consulta, "CasseState") == CERRADA:
+            return                                   # ya estaba cerrada
+        raiz = self._llamar(cli, "UpdateRequest",
+                            cuerpo_cerrar(self._casse, consulta, lista))
         if _txt(raiz, "CasseState") != CERRADA:
             raise ChatConectorError("Opisto no ha confirmado el cierre.")
