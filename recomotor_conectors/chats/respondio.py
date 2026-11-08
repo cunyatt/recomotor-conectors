@@ -121,6 +121,8 @@ class ConectorRespondio:
         self._alojamiento = alojamiento   # DriveTemporal (se crea al primer envío)
         self._usuarios: dict[str, str] | None = None   # id agente → nombre
         self._equipos: dict[str, str] = {}             # id agente → nombre del equipo
+        self._id_equipo: dict[str, int] = {}           # nombre del equipo → id (orden)
+        self._no_asignables: set[str] = set()          # agentes IA (rol agent, sin equipo)
 
     def _secretos(self, texto: str) -> str:
         return texto.replace(self._token, "<oculto>") if self._token else texto
@@ -178,6 +180,13 @@ class ConectorRespondio:
             self._equipos = {str(u.get("id")): str((u.get("team") or {}).get("name") or "")
                              for u in items if u.get("id") is not None
                              and isinstance(u.get("team"), dict)}
+            self._id_equipo = {str(u["team"].get("name") or ""): _entero(u["team"].get("id"))
+                               for u in items if isinstance(u.get("team"), dict)}
+            # Visto de verdad 08/11/2026: los agentes IA («Clasificador de reclamaciones
+            # VO», «Recomotor»…) son rol «agent» sin equipo, y el menú «Asignar» de
+            # respond.io no los ofrece.
+            self._no_asignables = {str(u.get("id")) for u in items if u.get("id") is not None
+                                   and u.get("role") == "agent" and not u.get("team")}
         return self._usuarios
 
     # --- Lectura --------------------------------------------------------------
@@ -288,10 +297,14 @@ class ConectorRespondio:
                        fecha_epoch(datos.get("created_at")) or ahora, autor="VOTools")
 
     def agentes(self, cli: httpx.Client) -> list[tuple[str, str, str]]:
-        """(id, nombre, equipo) de los agentes del espacio, por equipo y nombre."""
+        """(id, nombre, equipo) de los agentes a los que se puede asignar, en el orden
+        del menú «Asignar» de respond.io (visto 08/11/2026): primero los que no tienen
+        equipo, luego por equipo (id del equipo) y dentro, por id del agente."""
         nombres = self._nombres_agentes(cli)
-        return sorted(((i, n or f"Agente {i}", self._equipos.get(i, "")) for i, n in
-                       nombres.items()), key=lambda x: (x[2] == "", x[2], x[1]))
+        filas = [(i, n or f"Agente {i}", self._equipos.get(i, "")) for i, n in nombres.items()
+                 if i not in self._no_asignables]
+        return sorted(filas, key=lambda x: (x[2] != "", self._id_equipo.get(x[2], 0),
+                                            _entero(x[0]), x[1]))
 
     def asignar(self, cli: httpx.Client, conv: Conversacion, agente_id: str | None) -> None:
         """``POST /contact/{id}/conversation/assignee {assignee: userId | null}``
@@ -441,6 +454,13 @@ def _texto(m: dict) -> str:
     if tipo == "whatsapp_template":
         return f"[plantilla {((m.get('template') or {}).get('name')) or ''}]"
     return f"[{tipo or 'mensaje'}]"
+
+
+def _entero(valor) -> int:
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _autor(sender: dict, agentes: dict[str, str]) -> str:
