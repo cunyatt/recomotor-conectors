@@ -27,7 +27,17 @@ import mimetypes
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import uuid
+
 import httpx
+
+try:
+    from curl_cffi.requests import RequestException as _CurlRequestException
+except ImportError:
+    class _CurlRequestException(Exception):  # noqa: N818
+        """Placeholder when curl-cffi not installed; never raised."""
+
+_HTTP_ERRORS = (httpx.HTTPError, _CurlRequestException)
 
 from src.chats.errores import ChatConectorError, SinCredencialesChatError
 from src.chats.modelo import (
@@ -59,6 +69,18 @@ EXTENSIONES_ENVIO = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf")
 _TIMEOUT = 40.0
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
        "Chrome/131.0.0.0 Safari/537.36")
+
+
+def make_client(timeout: float = _TIMEOUT):
+    """Client HTTP que impersona Chrome per bypassar Cloudflare (curl-cffi).
+    Fallback a httpx.Client si curl-cffi no està disponible."""
+    try:
+        from curl_cffi.requests import Session
+        sess = Session(impersonate="chrome", timeout=timeout)
+        sess.headers.update({"Accept-Language": "es-ES,es;q=0.9"})
+        return sess
+    except ImportError:
+        return httpx.Client(timeout=timeout)
 
 
 def cargar_credenciales() -> tuple[str, str]:
@@ -110,13 +132,21 @@ class ConectorOvoko:
     instantanea = True
 
     def __init__(self, credenciales: tuple[str, str] | None = None,
-                 sesion_fichero: Path | None = None) -> None:
+                 sesion_fichero: Path | None = None,
+                 crear_cliente=None) -> None:
         self._email, self._password = credenciales or cargar_credenciales()
         self._fichero = sesion_fichero or (appdata_dir() / FICHERO_SESION)
         s = leer_json(self._fichero)
         self._jwt = str(s.get("jwt") or "")
         self._refresh = str(s.get("refresh") or "")
         self._sb_key = str(s.get("sb_key") or "")
+        self._crear_cliente = crear_cliente or make_client
+        self._cli = None
+
+    def _cliente(self):
+        if self._cli is None:
+            self._cli = self._crear_cliente()
+        return self._cli
 
     def _secretos(self, texto: str) -> str:
         for s in (self._password, self._jwt, self._refresh, self._sb_key):
@@ -138,7 +168,8 @@ class ConectorOvoko:
             r = cli.post(f"{WEB}/api/auth", timeout=_TIMEOUT,
                          json={"username": self._email, "password": self._password},
                          headers={"User-Agent": _UA, "Accept": "application/json",
-                                  "Referer": f"{WEB}/v2/login"})
+                                  "Origin": WEB, "Referer": f"{WEB}/v2/login",
+                                  "X-FE-Request-Id": str(uuid.uuid4())})
         except httpx.HTTPError as e:
             raise ChatConectorError(f"Ovoko: error de red al entrar: {e}") from None
         if r.status_code == 401:
@@ -158,7 +189,7 @@ class ConectorOvoko:
             if not self._jwt:
                 self._login(cli)
             try:
-                r = cli.get(f"{WEB}/v2/api/chat/init", timeout=_TIMEOUT, follow_redirects=False,
+                r = cli.get(f"{WEB}/v2/api/chat/init", timeout=_TIMEOUT, allow_redirects=False,
                             headers={"User-Agent": _UA, "Accept": "application/json",
                                      "Authorization": f"Bearer {self._jwt}",
                                      # La página lee el JWT de estas cookies (como la web).
@@ -171,7 +202,7 @@ class ConectorOvoko:
             if not token and r.status_code == 200:
                 # Como la web: ``init.data`` en formato turbo-stream (captura del usuario).
                 r = cli.get(f"{WEB}/v2/api/chat/init.data", params={"_routes": "api_chat_init"},
-                            timeout=_TIMEOUT, follow_redirects=False, headers={
+                            timeout=_TIMEOUT, allow_redirects=False, headers={
                                 "User-Agent": _UA, "Referer": URL_CHAT,
                                 "Cookie": f"jwt_token={self._jwt}; refresh_token={self._refresh}"})
                 token = _token_de(r) if r.status_code == 200 else None
@@ -221,9 +252,11 @@ class ConectorOvoko:
 
     # --- Lectura -------------------------------------------------------------------
     def conversaciones(self, cli: httpx.Client, desde: datetime | None) -> list[Conversacion]:
-        datos = self._sb(cli, "GET", f"/users/{USUARIO}/my_group_channels", params={
+        datos = self._sb(self._cliente(), "GET", f"/users/{USUARIO}/my_group_channels", params={
+            # Sin ``custom_types``: con «PART,OFFLINE_PART» SendBird devolvía 0 canales
+            # (comprobado 08/11/2026); sin filtro vienen todos y son PART.
             "limit": "100", "order": "latest_last_message", "show_member": "true",
-            "show_empty": "false", "custom_types": "PART,OFFLINE_PART"})
+            "show_empty": "false"})
         limite = datetime.now(timezone.utc) - timedelta(days=VENTANA_DIAS)
         salida = []
         for canal in datos.get("channels") or []:
@@ -252,7 +285,7 @@ class ConectorOvoko:
             estado_plataforma=str(canal.get("custom_type") or ""), url_portal=URL_CHAT)
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
-        datos = self._sb(cli, "GET", f"/group_channels/{conv.id_externo}/messages", params={
+        datos = self._sb(self._cliente(), "GET", f"/group_channels/{conv.id_externo}/messages", params={
             "message_ts": "9999999999999", "prev_limit": "100", "next_limit": "0",
             "include": "true", "reverse": "false"})
         salida = []
@@ -297,12 +330,12 @@ class ConectorOvoko:
             raise ValueError(f"Ovoko: como mucho {MAX_TEXTO} caracteres.")
         ruta_msg = f"/group_channels/{conv.id_externo}/messages"
         if texto:
-            self._sb(cli, "POST", ruta_msg, json={
+            self._sb(self._cliente(), "POST", ruta_msg, json={
                 "message_type": "MESG", "user_id": USUARIO, "message": texto})
         enviados = []
         for r in rutas:
             mime = mimetypes.guess_type(r.name)[0] or "application/octet-stream"
-            res = self._sb(cli, "POST", ruta_msg,
+            res = self._sb(self._cliente(), "POST", ruta_msg,
                            data={"message_type": "FILE", "user_id": USUARIO},
                            files={"file": (r.name, r.read_bytes(), mime)})
             url = str((res.get("file") or {}).get("url") or res.get("url") or "")
