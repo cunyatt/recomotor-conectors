@@ -137,15 +137,13 @@ def texto_oferta(m: dict, precio_anuncio=None) -> str:
     estado = str(m.get("custom_type") or "").removeprefix("PRICE_NEGOTIATION_")
     oferta = datos.get("offer_price") or {}
     precio = _euros(oferta.get("amount"), str(oferta.get("currency") or "EUR"))
-    iva = " IVA incluido" if datos.get("is_price_with_vat") else ""
+    iva = " IVA incl." if datos.get("is_price_with_vat") else ""
     anuncio = f" (anuncio: {_euros(precio_anuncio)})" if _euros(precio_anuncio) else ""
     if estado in _ESTADOS_OFERTA:
         return f"{_ESTADOS_OFERTA[estado]}" + (f": {precio}{iva}" if precio else "") + "."
-    tipo = "contraoferta" if datos.get("is_counter") else "oferta"
-    quien = (f"Nuestra {tipo}" if datos.get("message_initiated_by") == "seller"
-             else f"{tipo.capitalize()} del comprador")
-    return (f"💶 {quien}: {precio}{iva}{anuncio}. Para aceptarla o rechazarla, "
-            "«Abrir en su web».")
+    if datos.get("message_initiated_by") == "seller":
+        return f"💶 Has enviado una oferta: {precio}{iva}."
+    return f"💶 El comprador envió una oferta: {precio}{iva}{anuncio}."
 
 
 def _token_de(r: httpx.Response) -> str | None:
@@ -218,7 +216,7 @@ class ConectorOvoko:
                          headers={"User-Agent": _UA, "Accept": "application/json",
                                   "Origin": WEB, "Referer": f"{WEB}/v2/login",
                                   "X-FE-Request-Id": str(uuid.uuid4())})
-        except httpx.HTTPError as e:
+        except _HTTP_ERRORS as e:
             raise ChatConectorError(f"Ovoko: error de red al entrar: {e}") from None
         if r.status_code == 401:
             raise ChatConectorError("Ovoko: el correo o la contraseña de la web no son correctos.")
@@ -280,6 +278,23 @@ class ConectorOvoko:
 
     def _sb(self, cli: httpx.Client, metodo: str, ruta: str, **kwargs) -> dict:
         extra = kwargs.pop("headers", {})
+        # curl_cffi usa CurlMime en lloc de 'files'; convertim si cal.
+        if "files" in kwargs:
+            files = kwargs.pop("files")
+            fields = kwargs.pop("data", {})
+            try:
+                from curl_cffi import CurlMime
+                mp = CurlMime()
+                for k, v in fields.items():
+                    mp.addpart(name=k, data=str(v).encode())
+                for k, (filename, content, content_type) in files.items():
+                    mp.addpart(name=k, data=content, filename=filename,
+                               content_type=content_type)
+                kwargs["multipart"] = mp
+            except ImportError:
+                kwargs["files"] = files
+                if fields:
+                    kwargs["data"] = fields
         for intento in range(2):
             if not self._sb_key:
                 self._clave_sendbird(cli)
@@ -287,7 +302,7 @@ class ConectorOvoko:
                 r = cli.request(metodo, f"{SENDBIRD}{ruta}", timeout=_TIMEOUT,
                                 headers={"App-Id": APP_ID, "Session-key": self._sb_key, **extra},
                                 **kwargs)
-            except httpx.HTTPError as e:
+            except _HTTP_ERRORS as e:
                 raise ChatConectorError(f"Ovoko: error de red con SendBird: {e}") from None
             if r.status_code in (400, 401, 403) and intento == 0 and _sesion_caducada(r):
                 self._sb_key = ""
@@ -297,6 +312,55 @@ class ConectorOvoko:
                     f"Ovoko (SendBird): HTTP {r.status_code}: {r.text[:200]}"))
             return r.json() if r.content else {}
         raise ChatConectorError("Ovoko: la sesión de SendBird no es válida.")
+
+    # --- Ofertes de preu ----------------------------------------------------------
+    def _web_post(self, ruta: str, cuerpo: dict) -> dict:
+        """POST autenticat a la web d'Ovoko (JWT). Re-loga si caduca (401)."""
+        cli = self._cliente()
+        for intento in range(2):
+            if not self._jwt:
+                self._login(cli)
+            try:
+                r = cli.post(f"{WEB}{ruta}", data=json.dumps(cuerpo), timeout=_TIMEOUT,
+                             headers={"User-Agent": _UA, "Accept": "application/json",
+                                      "Content-Type": "application/json",
+                                      "Authorization": f"Bearer {self._jwt}",
+                                      "Cookie": f"jwt_token={self._jwt}; "
+                                                f"refresh_token={self._refresh}"})
+            except _HTTP_ERRORS as e:
+                raise ChatConectorError(f"Ovoko: error de red: {e}") from None
+            if r.status_code == 401 and intento == 0:
+                self._jwt = ""
+                continue
+            if r.status_code >= 400:
+                raise ChatConectorError(
+                    f"Ovoko: HTTP {r.status_code} en {ruta}: {r.text[:200]}")
+            try:
+                return r.json() if r.content else {}
+            except ValueError:
+                return {}
+        raise ChatConectorError("Ovoko: sesión caducada al realizar la acción.")
+
+    def aceptar_oferta(self, negotiation_id: str, part_sku: str) -> None:
+        self._web_post("/v2/chat/accept-offer.data",
+                       {"external_id": negotiation_id, "part_sku": part_sku})
+
+    def rechazar_oferta(self, negotiation_id: str, part_sku: str) -> None:
+        self._web_post("/v2/chat/decline-offer.data",
+                       {"external_id": negotiation_id, "part_sku": part_sku})
+
+    def contraoferta(self, part_sku: str, buyer_id: str, precio_eur: float,
+                     currencies: list[str] | None = None) -> None:
+        self._web_post("/v2/chat/seller-offers.data", {
+            "partSKU": part_sku,
+            "buyer_id": buyer_id,
+            "currencies": currencies or ["EUR"],
+            "entity_value": part_sku,
+            "price": {"amount": precio_eur, "currency": "EUR"},
+            "is_price_with_vat": True,
+            "is_vat_applicable": True,
+            "vat_rate": "21",
+        })
 
     # --- Lectura -------------------------------------------------------------------
     def conversaciones(self, cli: httpx.Client, desde: datetime | None) -> list[Conversacion]:
@@ -316,8 +380,11 @@ class ConectorOvoko:
     def _conv(self, canal: dict) -> Conversacion:
         ultimo = canal.get("last_message") or {}
         autor = (ultimo.get("user") or {}).get("user_id") or ""
-        comprador = next((m for m in canal.get("members") or []
-                          if m.get("user_id") != USUARIO), {})
+        membres = canal.get("members") or []
+        # El canal té 3 membres: SAAS-recomotor (nosaltres), MARKETPLACE-... (comprador) i
+        # Ovoko (bot de la plataforma). Cal buscar explícitament el MARKETPLACE-.
+        comprador = next((m for m in membres
+                          if str(m.get("user_id") or "").startswith("MARKETPLACE-")), {})
         anuncio = _json(canal.get("data"))
         precio = ((anuncio.get("item") or {}).get("price") or {}).get("amount")
         texto = str(ultimo.get("message") or "")
@@ -336,8 +403,10 @@ class ConectorOvoko:
             no_leidos=int(canal.get("unread_message_count") or 0),
             estado_plataforma=str(canal.get("custom_type") or ""), url_portal=URL_CHAT,
             extra={"precio_anuncio": str(precio or ""),
-                   "id_pieza_ovoko": str(anuncio.get("id") or ""),
-                   "url_anuncio": str(anuncio.get("mp_url") or "")})
+                   "id_pieza_ovoko": f"rmt{anuncio.get('id') or ''}",
+                   "url_anuncio": str(anuncio.get("mp_url") or ""),
+                   "buyer_id": str(comprador.get("user_id") or ""),
+                   "currencies": list(anuncio.get("currencies") or ["EUR"])})
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
         datos = self._sb(self._cliente(), "GET", f"/group_channels/{conv.id_externo}/messages", params={
@@ -355,14 +424,22 @@ class ConectorOvoko:
                 adjuntos.append(Adjunto(tipo_adjunto("", nombre, str(f.get("type") or "")),
                                         str(f.get("url") or m.get("url") or ""), nombre))
             texto = str(m.get("message") or "")
+            orig = {}
             if es_oferta(m):        # el texto de SendBird es solo «View offer on desktop.»
+                datos_oferta = _json(m.get("data"))
                 texto = texto_oferta(m, conv.extra.get("precio_anuncio"))
+                estado = str(m.get("custom_type") or "").removeprefix("PRICE_NEGOTIATION_")
+                nid = str(datos_oferta.get("negotiation_id") or "")
+                if nid and estado == "STARTED":
+                    orig = {"negotiation_id": nid, "precio_oferta": texto}
+                elif estado in _ESTADOS_OFERTA:
+                    orig = {"oferta_cerrada": True}
             salida.append(Mensaje(
                 str(m.get("message_id")),
                 SALIENTE if usuario.get("user_id") == USUARIO else ENTRANTE,
                 texto, _fecha_ms(m.get("created_at")),
                 autor=str(usuario.get("nickname") or ""), adjuntos=adjuntos,
-                idioma="ES" if es_oferta(m) else ""))
+                original=orig, idioma="ES" if es_oferta(m) else ""))
         return salida
 
     # --- Responder -----------------------------------------------------------------
