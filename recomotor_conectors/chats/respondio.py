@@ -98,6 +98,19 @@ _ORIGEN = {"ai_agent": "Agente IA", "workflow": "Automatización", "broadcast": 
            "api": "API", "echo": "WhatsApp (móvil / otra app)"}
 
 
+# Campo de contacto «NombreEmpresa» (visto de verdad 08/11/2026 en POST /contact/list:
+# ``custom_fields: [{name: "nombre_empresa", value}]``): «Particular» o el nombre de la
+# empresa. Sirve para el precio que da el asistente (profesional o particular).
+CAMPO_EMPRESA = "nombre_empresa"
+
+
+def campo_contacto(contacto: dict, nombre: str) -> str:
+    for campo in contacto.get("custom_fields") or []:
+        if isinstance(campo, dict) and campo.get("name") == nombre:
+            return str(campo.get("value") or "").strip()
+    return ""
+
+
 def cargar_credenciales() -> tuple[str, str]:
     datos = leer_json(appdata_dir() / FICHERO)
     token = str(datos.get("token") or "").strip()
@@ -239,7 +252,8 @@ class ConectorRespondio:
             extra={k: v for k, v in (("asignado", quien),
                                      ("equipo", self._equipos.get(str(asignado.get("id")), "")),
                                      ("ultimo_entrante", entrante.isoformat() if entrante
-                                      else "")) if v},
+                                      else ""),
+                                     ("empresa", campo_contacto(c, CAMPO_EMPRESA))) if v},
         )
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
