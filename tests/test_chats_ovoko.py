@@ -145,3 +145,20 @@ def test_token_tambien_del_turbo_stream_de_la_web():
     assert ov._token_de(flujo) == "16b7abc"
     assert ov._token_de(httpx.Response(200, json={"token": "T"})) == "T"
     assert ov._token_de(httpx.Response(200, text="<html>login</html>")) is None
+
+
+def test_ofertas_se_leen_en_lugar_de_view_offer_on_desktop():
+    oferta = {"custom_type": "PRICE_NEGOTIATION_STARTED", "message": "View offer on desktop.",
+              "data": json.dumps({"offer_price": {"amount": "8.30", "currency": "EUR"},
+                                  "is_price_with_vat": True, "is_counter": False,
+                                  "message_initiated_by": "buyer"})}
+    assert ov.es_oferta(oferta) and not ov.es_oferta({"custom_type": ""})
+    assert ov.texto_oferta(oferta, "11.8400") == (
+        "💶 Oferta del comprador: 8,30 € IVA incluido (anuncio: 11,84 €). "
+        "Para aceptarla o rechazarla, «Abrir en su web».")
+    contra = {**oferta, "data": json.dumps({"offer_price": {"amount": "1250"},
+                                            "is_counter": True,
+                                            "message_initiated_by": "seller"})}
+    assert ov.texto_oferta(contra).startswith("💶 Nuestra contraoferta: 1.250,00 €.")
+    aceptada = {**oferta, "custom_type": "PRICE_NEGOTIATION_ACCEPTED"}
+    assert ov.texto_oferta(aceptada) == "✅ Oferta aceptada: 8,30 € IVA incluido."

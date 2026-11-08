@@ -100,6 +100,54 @@ def _fecha_ms(valor) -> datetime:
         return datetime.now(timezone.utc)
 
 
+def _json(valor) -> dict:
+    if isinstance(valor, dict):
+        return valor
+    try:
+        datos = json.loads(valor) if valor else {}
+    except (TypeError, ValueError):
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+# Ofertas de precio (visto de verdad 08/11/2026): mensaje MESG con custom_type
+# «PRICE_NEGOTIATION_STARTED», texto «View offer on desktop.» y en ``data``
+# ``{negotiation_id, offer_price: {amount, currency}, is_price_with_vat, is_counter,
+# message_initiated_by: "buyer"…}``. Aceptar/rechazar va por la web de Ovoko
+# (/v2/chat/accept-offer, /v2/chat/decline-offer), no por SendBird.
+_ESTADOS_OFERTA = {"ACCEPTED": "✅ Oferta aceptada", "DECLINED": "❌ Oferta rechazada",
+                   "REJECTED": "❌ Oferta rechazada", "EXPIRED": "⌛ Oferta caducada",
+                   "CANCELLED": "Oferta cancelada", "CANCELED": "Oferta cancelada"}
+
+
+def es_oferta(m: dict) -> bool:
+    return str(m.get("custom_type") or "").startswith("PRICE_NEGOTIATION")
+
+
+def _euros(cantidad, moneda: str = "EUR") -> str:
+    try:
+        valor = f"{float(cantidad):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    except (TypeError, ValueError):
+        return ""
+    return f"{valor} €" if moneda in ("", "EUR") else f"{valor} {moneda}"
+
+
+def texto_oferta(m: dict, precio_anuncio=None) -> str:
+    datos = _json(m.get("data"))
+    estado = str(m.get("custom_type") or "").removeprefix("PRICE_NEGOTIATION_")
+    oferta = datos.get("offer_price") or {}
+    precio = _euros(oferta.get("amount"), str(oferta.get("currency") or "EUR"))
+    iva = " IVA incluido" if datos.get("is_price_with_vat") else ""
+    anuncio = f" (anuncio: {_euros(precio_anuncio)})" if _euros(precio_anuncio) else ""
+    if estado in _ESTADOS_OFERTA:
+        return f"{_ESTADOS_OFERTA[estado]}" + (f": {precio}{iva}" if precio else "") + "."
+    tipo = "contraoferta" if datos.get("is_counter") else "oferta"
+    quien = (f"Nuestra {tipo}" if datos.get("message_initiated_by") == "seller"
+             else f"{tipo.capitalize()} del comprador")
+    return (f"💶 {quien}: {precio}{iva}{anuncio}. Para aceptarla o rechazarla, "
+            "«Abrir en su web».")
+
+
 def _token_de(r: httpx.Response) -> str | None:
     """``{"token": …}`` (JSON) o el turbo-stream de React Router de ``init.data``:
     ``[{"_1":2},"api_chat_init",{"_3":4},"data",{"_5":6},"token","16b7…"]``."""
@@ -270,10 +318,14 @@ class ConectorOvoko:
         autor = (ultimo.get("user") or {}).get("user_id") or ""
         comprador = next((m for m in canal.get("members") or []
                           if m.get("user_id") != USUARIO), {})
+        anuncio = _json(canal.get("data"))
+        precio = ((anuncio.get("item") or {}).get("price") or {}).get("amount")
         texto = str(ultimo.get("message") or "")
         if ultimo.get("type") == "FILE":
             nombre = str(ultimo.get("name") or (ultimo.get("file") or {}).get("name") or "")
             texto = f"[{tipo_adjunto('', nombre)}]"
+        elif es_oferta(ultimo):
+            texto = texto_oferta(ultimo, precio)
         return Conversacion(
             plataforma=self.clave, id_externo=str(canal.get("channel_url")),
             cliente=str(comprador.get("nickname") or "Comprador de Ovoko"),
@@ -282,7 +334,10 @@ class ConectorOvoko:
             ultimo_texto=texto,
             ultima_direccion=SALIENTE if autor == USUARIO else ENTRANTE,
             no_leidos=int(canal.get("unread_message_count") or 0),
-            estado_plataforma=str(canal.get("custom_type") or ""), url_portal=URL_CHAT)
+            estado_plataforma=str(canal.get("custom_type") or ""), url_portal=URL_CHAT,
+            extra={"precio_anuncio": str(precio or ""),
+                   "id_pieza_ovoko": str(anuncio.get("id") or ""),
+                   "url_anuncio": str(anuncio.get("mp_url") or "")})
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
         datos = self._sb(self._cliente(), "GET", f"/group_channels/{conv.id_externo}/messages", params={
@@ -299,11 +354,15 @@ class ConectorOvoko:
                 nombre = str(f.get("name") or m.get("name") or "archivo")
                 adjuntos.append(Adjunto(tipo_adjunto("", nombre, str(f.get("type") or "")),
                                         str(f.get("url") or m.get("url") or ""), nombre))
+            texto = str(m.get("message") or "")
+            if es_oferta(m):        # el texto de SendBird es solo «View offer on desktop.»
+                texto = texto_oferta(m, conv.extra.get("precio_anuncio"))
             salida.append(Mensaje(
                 str(m.get("message_id")),
                 SALIENTE if usuario.get("user_id") == USUARIO else ENTRANTE,
-                str(m.get("message") or ""), _fecha_ms(m.get("created_at")),
-                autor=str(usuario.get("nickname") or ""), adjuntos=adjuntos))
+                texto, _fecha_ms(m.get("created_at")),
+                autor=str(usuario.get("nickname") or ""), adjuntos=adjuntos,
+                idioma="ES" if es_oferta(m) else ""))
         return salida
 
     # --- Responder -----------------------------------------------------------------
