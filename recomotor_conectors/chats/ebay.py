@@ -8,6 +8,11 @@ parados; ver ``ebay_trading``).
 - Pendiente = el último mensaje es del comprador y eBay no lo marca como
   respondido (``Replied``) ni leído (``Read``).
 - Responder = ``AddMemberMessageRTQ`` al último mensaje del comprador.
+- Ofertas (Best Offer, 08/11/2026): las activas (``GetBestOffers``) van en la
+  conversación comprador + anuncio (o crean una si no hay mensajes) y la dejan
+  pendiente. Aceptar / rechazar / contraoferta = ``RespondToBestOffer``.
+- Factura: el pedido del comprador en ese anuncio (``GetItemTransactions``) es el
+  ``codigo_pedido`` de la venta en VO.
 
 Credenciales: las de siempre (``cred_ebay.json``); el token ya sirve para la
 Trading API.
@@ -64,6 +69,36 @@ def _resumen(detalle) -> str:
     return texto or " ".join(f"[{a.tipo}]" for a in adjuntos)
 
 
+def _dinero(valor: float | None, moneda: str = "EUR") -> str:
+    if valor is None:
+        return ""
+    simbolo = {"EUR": "€", "GBP": "£", "USD": "$"}.get(moneda, moneda)
+    texto = f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{texto} {simbolo}"
+
+
+def texto_oferta(o: et.Oferta) -> str:
+    anuncio = (f" (anuncio: {_dinero(o.precio_anuncio, o.moneda)})"
+               if o.precio_anuncio is not None else "")
+    cantidad = f" × {o.cantidad}" if o.cantidad > 1 else ""
+    quien = "Contraoferta del comprador" if o.contraoferta else "El comprador envió una oferta"
+    caduca = (f" Caduca el {o.caduca.astimezone().strftime('%d/%m %H:%M')}."
+              if o.caduca else "")
+    return f"💶 {quien}: {_dinero(o.precio, o.moneda)}{cantidad}{anuncio}.{caduca}"
+
+
+def mensajes_oferta(o: et.Oferta) -> list[Mensaje]:
+    """La oferta (en castellano, sin traducir) y, si escribió algo, su mensaje."""
+    salida = [Mensaje(id_externo=f"oferta-{o.id}", direccion=ENTRANTE, texto=texto_oferta(o),
+                      fecha=o.fecha, autor=o.comprador, idioma="ES",
+                      original={"negotiation_id": o.id, "oferta_moneda": o.moneda,
+                                "oferta_precio": o.precio, "oferta_cantidad": o.cantidad})]
+    if o.mensaje:
+        salida.append(Mensaje(id_externo=f"oferta-{o.id}-texto", direccion=ENTRANTE,
+                              texto=o.mensaje, fecha=o.fecha, autor=o.comprador))
+    return salida
+
+
 def _pendiente(cabs: list[et.Cabecera]) -> bool:
     """El último es del comprador, sin responder y SIN LEER. Leído = no pendiente
     (decisión del usuario 07/11/2026: suelen ser «ok», «gracias»…)."""
@@ -105,7 +140,8 @@ class ConectorEbay:
         # ``desde`` no se usa: siempre la ventana entera (ver ``instantanea``).
         inicio = datetime.now(timezone.utc) - timedelta(days=VENTANA_DIAS)
         grupos = _agrupar(self._cabeceras(cli, inicio))
-        if not grupos:
+        ofertas = self._ofertas(cli)
+        if not grupos and not ofertas:
             return []
         textos = {c.extra.get("ultimo_id"): c.ultimo_texto for c in self.conocidas
                   if c.extra.get("ultimo_id") and c.ultimo_texto}
@@ -113,8 +149,44 @@ class ConectorEbay:
         if faltan:
             det = et.detalles(cli, self._token(cli), faltan)
             textos.update({i: _resumen(det.get(i)) for i in faltan})
-        return [self._conv(clave, cabs, textos.get(cabs[-1].message_id, ""))
-                for clave, cabs in grupos.items()]
+        convs = {clave: self._conv(clave, cabs, textos.get(cabs[-1].message_id, ""))
+                 for clave, cabs in grupos.items()}
+        for clave, lista in ofertas.items():
+            convs[clave] = self._con_ofertas(convs.get(clave), clave, lista)
+        return list(convs.values())
+
+    def _ofertas(self, cli: httpx.Client, item_id: str = "") -> dict[str, list[et.Oferta]]:
+        """Ofertas activas por conversación. Si eBay falla, los chats siguen."""
+        try:
+            lista = et.ofertas(cli, self._token(cli), item_id)
+        except ChatConectorError:
+            return {}
+        grupos: dict[str, list[et.Oferta]] = {}
+        for o in sorted(lista, key=lambda o: o.fecha):
+            if o.comprador:
+                grupos.setdefault(clave_conversacion(o.comprador, o.item_id), []).append(o)
+        return grupos
+
+    def _con_ofertas(self, conv: Conversacion | None, clave: str,
+                     ofertas: list[et.Oferta]) -> Conversacion:
+        """Una oferta activa deja la conversación pendiente (hay que responderla)."""
+        ultima = ofertas[-1]
+        if conv is None:
+            conv = Conversacion(
+                plataforma=self.clave, id_externo=clave, cliente=ultima.comprador,
+                referencia=f"Anuncio {ultima.item_id}"
+                + (f" · {ultima.titulo[:60]}" if ultima.titulo else ""),
+                fecha_ultimo=ultima.fecha, ultimo_texto="", ultima_direccion=ENTRANTE,
+                url_portal=URL_ANUNCIO.format(ultima.item_id),
+                extra={"comprador": ultima.comprador, "anuncio": ultima.item_id})
+        conv.ultima_direccion = ENTRANTE
+        conv.no_leidos = max(conv.no_leidos, 1)
+        conv.estado_plataforma = "Oferta pendiente"
+        conv.ultimo_texto = texto_oferta(ultima)
+        if conv.fecha_ultimo is None or ultima.fecha > conv.fecha_ultimo:
+            conv.fecha_ultimo = ultima.fecha
+        conv.extra["ofertas"] = [o.id for o in ofertas]
+        return conv
 
     def _conv(self, clave: str, cabs: list[et.Cabecera], ultimo_texto: str) -> Conversacion:
         ultimo = cabs[-1]
@@ -146,18 +218,45 @@ class ConectorEbay:
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
         desde = datetime.now(timezone.utc) - timedelta(days=HILO_DIAS)
         cabs = _agrupar(self._cabeceras(cli, desde)).get(conv.id_externo, [])
+        item = str(conv.extra.get("anuncio") or "")
+        ofertas = self._ofertas(cli, item).get(conv.id_externo, []) if item else []
+        salida = [m for o in ofertas for m in mensajes_oferta(o)]
         if not cabs:
-            return []
+            return salida
         self._recordar_padre(conv, cabs)
         det = et.detalles(cli, self._token(cli), [c.message_id for c in cabs])
-        salida = []
         for c in cabs:
             texto, adjuntos = det.get(c.message_id, ("", []))
             salida.append(Mensaje(id_externo=c.message_id,
                                   direccion=ENTRANTE if c.entrante else SALIENTE,
                                   texto=texto, fecha=c.fecha,
                                   autor=c.comprador if c.entrante else "", adjuntos=adjuntos))
-        return salida
+        return sorted(salida, key=lambda m: m.fecha)
+
+    # --- Ofertas y pedido ---------------------------------------------------------
+    def responder_oferta(self, cli: httpx.Client, conv: Conversacion, oferta_id: str,
+                         accion: str, *, precio: float | None = None, moneda: str = "EUR",
+                         cantidad: int = 1) -> None:
+        item = str(conv.extra.get("anuncio") or "")
+        if not item:
+            raise ChatConectorError("eBay: esta conversación no va ligada a un anuncio.")
+        et.responder_oferta(cli, self._token(cli), item, oferta_id, accion,
+                            precio=precio, moneda=moneda, cantidad=cantidad)
+
+    def pedido(self, cli: httpx.Client, conv: Conversacion) -> str:
+        """Número de pedido de eBay del comprador en este anuncio (= VO codigo_pedido)."""
+        if conv.extra.get("pedido"):
+            return str(conv.extra["pedido"])
+        item = str(conv.extra.get("anuncio") or "")
+        comprador = str(conv.extra.get("comprador") or conv.cliente)
+        if not item:
+            raise ChatConectorError("eBay: esta conversación no va ligada a un anuncio.")
+        pedido = et.pedido_de(cli, self._token(cli), item, comprador)
+        if not pedido:
+            raise ChatConectorError(f"eBay: {comprador} no tiene ningún pedido de este "
+                                    f"anuncio en los últimos {et.DIAS_PEDIDO} días.")
+        conv.extra["pedido"] = pedido
+        return pedido
 
     # --- Escritura ------------------------------------------------------------
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,

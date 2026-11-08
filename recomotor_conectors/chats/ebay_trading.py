@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -235,3 +235,137 @@ def responder(cli: httpx.Client, token: str, item_id: str, padre: str,
               f"<ParentMessageID>{escape(padre)}</ParentMessageID>"
               f"<RecipientID>{escape(destinatario)}</RecipientID>{media}</MemberMessage>")
     llamar(cli, token, "AddMemberMessageRTQ", cuerpo)
+
+
+# --- Ofertas (Best Offer) ---------------------------------------------------------
+# Visto de verdad (solo lectura, 08/11/2026): ``GetBestOffers`` con
+# ``DetailLevel=ReturnAll`` devuelve SOLO las activas (aviso 21916936 si se pide
+# otra cosa): ``ItemBestOffersArray/ItemBestOffers{BestOfferArray/BestOffer{
+# BestOfferID, ExpirationTime, Buyer{UserID, …}, Price@currencyID, Status «Pending»,
+# Quantity, BestOfferCodeType «BuyerBestOffer»}, Item{ItemID, Title,
+# BuyItNowPrice@currencyID}}``. No trae la fecha de la oferta: dura 48 h, así que
+# se calcula desde la caducidad. Las libras salen en GBP (anuncios de eBay UK).
+# Responder = ``RespondToBestOffer`` (Accept / Decline / Counter), sin probar aún.
+
+DURACION_OFERTA = timedelta(hours=48)
+ACCIONES_OFERTA = {"accept": "Accept", "reject": "Decline", "counter": "Counter"}
+_MAX_PAGINAS = 10
+
+
+@dataclass
+class Oferta:
+    id: str
+    item_id: str
+    titulo: str
+    comprador: str
+    precio: float
+    moneda: str
+    estado: str               # «Pending» (solo llegan las activas)
+    caduca: datetime | None
+    cantidad: int = 1
+    mensaje: str = ""         # BuyerMessage, si el comprador escribió algo
+    precio_anuncio: float | None = None
+    contraoferta: bool = False   # BestOfferCodeType = BuyerCounterOffer
+
+    @property
+    def fecha(self) -> datetime:
+        return (self.caduca - DURACION_OFERTA) if self.caduca else datetime.now(timezone.utc)
+
+
+def _importe(nodo: ET.Element | None, ruta: str) -> tuple[float | None, str]:
+    if nodo is None:
+        return None, ""
+    hallado = nodo.find("/".join(f"{NS}{p}" for p in ruta.split("/")))
+    if hallado is None or not (hallado.text or "").strip():
+        return None, ""
+    try:
+        return float(hallado.text), hallado.get("currencyID") or ""
+    except ValueError:
+        return None, hallado.get("currencyID") or ""
+
+
+def ofertas(cli: httpx.Client, token: str, item_id: str = "") -> list[Oferta]:
+    """Ofertas activas de los compradores (todas o solo las de ``item_id``)."""
+    salida: list[Oferta] = []
+    for pagina in range(1, _MAX_PAGINAS + 1):
+        filtro = f"<ItemID>{escape(item_id)}</ItemID>" if item_id else ""
+        raiz = llamar(cli, token, "GetBestOffers",
+                      f"{filtro}<DetailLevel>ReturnAll</DetailLevel>"
+                      f"<Pagination><EntriesPerPage>200</EntriesPerPage>"
+                      f"<PageNumber>{pagina}</PageNumber></Pagination>")
+        # Con ItemID la respuesta es plana: BestOfferArray + Item en la raíz (visto
+        # de verdad 08/11/2026); sin él, un ItemBestOffers por anuncio.
+        grupos = list(raiz.iter(f"{NS}ItemBestOffers")) or [raiz]
+        for grupo in grupos:
+            item = grupo.find(f"{NS}Item")
+            anuncio, _ = _importe(item, "BuyItNowPrice")
+            for o in grupo.iter(f"{NS}BestOffer"):
+                precio, moneda = _importe(o, "Price")
+                if not _txt(o, "BestOfferID") or precio is None:
+                    continue
+                try:
+                    cantidad = int(_txt(o, "Quantity") or 1)
+                except ValueError:
+                    cantidad = 1
+                salida.append(Oferta(
+                    id=_txt(o, "BestOfferID"), item_id=_txt(item, "ItemID") or item_id,
+                    titulo=_txt(item, "Title"), comprador=_txt(o, "Buyer/UserID"),
+                    precio=precio, moneda=moneda or "EUR", estado=_txt(o, "Status"),
+                    caduca=fecha_iso(_txt(o, "ExpirationTime")), cantidad=cantidad,
+                    mensaje=_txt(o, "BuyerMessage"), precio_anuncio=anuncio,
+                    contraoferta=_txt(o, "BestOfferCodeType") == "BuyerCounterOffer"))
+        try:
+            total = int(_txt(raiz, "PaginationResult/TotalNumberOfPages") or 1)
+        except ValueError:
+            total = 1
+        if pagina >= total:
+            break
+    return salida
+
+
+def responder_oferta(cli: httpx.Client, token: str, item_id: str, oferta_id: str,
+                     accion: str, *, precio: float | None = None, moneda: str = "EUR",
+                     cantidad: int = 1, mensaje: str = "") -> None:
+    """``accion`` = accept | reject | counter (``precio`` en la moneda del anuncio)."""
+    if accion not in ACCIONES_OFERTA:
+        raise ValueError(f"Acción de oferta no válida: {accion}")
+    cuerpo = (f"<ItemID>{escape(item_id)}</ItemID><BestOfferID>{escape(oferta_id)}</BestOfferID>"
+              f"<Action>{ACCIONES_OFERTA[accion]}</Action>")
+    if accion == "counter":
+        if not precio or precio <= 0:
+            raise ValueError("Falta el precio de la contraoferta.")
+        cuerpo += (f'<CounterOfferPrice currencyID="{escape(moneda)}">{precio:.2f}'
+                   f"</CounterOfferPrice><CounterOfferQuantity>{cantidad}</CounterOfferQuantity>")
+    if mensaje:
+        cuerpo += f"<SellerResponse>{escape(mensaje[:250])}</SellerResponse>"
+    llamar(cli, token, "RespondToBestOffer", cuerpo)
+
+
+# --- Pedido de un comprador (para buscar la venta en VO) ---------------------------
+# Visto de verdad 08/11/2026: ``GetItemTransactions`` (ItemID + NumberOfDays ≤ 30)
+# → ``Transaction{Buyer/UserID, ExtendedOrderID «11-15317-90214», …}``; ese número
+# es el ``codigo_pedido`` de la venta en VO (plataforma 4).
+
+DIAS_PEDIDO = 120            # hasta dónde se busca el pedido hacia atrás
+_VENTANA_PEDIDO = timedelta(days=30)
+
+
+def pedido_de(cli: httpx.Client, token: str, item_id: str, comprador: str,
+              ahora: datetime | None = None) -> str:
+    """Número de pedido de eBay más reciente de ``comprador`` en ``item_id`` ('' si no)."""
+    ahora = ahora or datetime.now(timezone.utc)
+    hasta = ahora
+    while hasta > ahora - timedelta(days=DIAS_PEDIDO):
+        desde = hasta - _VENTANA_PEDIDO
+        raiz = llamar(cli, token, "GetItemTransactions",
+                      f"<ItemID>{escape(item_id)}</ItemID><ModTimeFrom>{iso(desde)}</ModTimeFrom>"
+                      f"<ModTimeTo>{iso(hasta)}</ModTimeTo>")
+        hallados = [(_txt(t, "CreatedDate"),
+                     _txt(t, "ExtendedOrderID") or _txt(t, "ContainingOrder/OrderID"))
+                    for t in raiz.iter(f"{NS}Transaction")
+                    if _txt(t, "Buyer/UserID").lower() == comprador.lower()]
+        hallados = [h for h in hallados if h[1]]
+        if hallados:
+            return max(hallados)[1]
+        hasta = desde
+    return ""
