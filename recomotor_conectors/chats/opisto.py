@@ -76,7 +76,9 @@ def fecha(texto: str) -> datetime | None:
     try:
         if "." in t:     # .NET da hasta 7 decimales; Python acepta 6
             base, resto = t.split(".", 1)
-            dec = "".join(ch for ch in resto if ch.isdigit())
+            # Solo los dígitos del principio: los de la zona («+01:00») no son decimales
+            # (fallaba en GitHub Actions, en UTC: se perdía la zona y se tomaba la del PC).
+            dec = resto[:len(resto) - len(resto.lstrip("0123456789"))]
             zona = resto[len(dec):]
             t = f"{base}.{dec[:6]}{zona}"
         d = datetime.fromisoformat(t)
