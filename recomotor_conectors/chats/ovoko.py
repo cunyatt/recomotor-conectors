@@ -1,0 +1,313 @@
+"""Chats de Ovoko (pedido por el usuario 08/11/2026).
+
+El chat de vendedor (``https://recomotor.rrr.lt/v2/chat``) va sobre SendBird. La API
+oficial de Ovoko (``api.rrr.lt``) no tiene mensajes. Cadena comprobada el 08/11/2026
+(captura del usuario + código de la web + llamadas reales de solo lectura):
+
+1. Login web: ``POST https://recomotor.rrr.lt/api/auth`` (JSON ``{username: <email>,
+   password}``) → ``{"token": <JWT>, "refresh_token": …}`` (captura del usuario).
+   La web guarda los dos en las cookies ``jwt_token`` y ``refresh_token`` y los
+   renueva con ``/api/token/refresh``.
+2. ``GET /v2/api/chat/init`` (con esas cookies) → ``{"token": <40 caracteres>}``: el
+   token de SendBird del vendedor (verificado en la web abierta).
+3. SendBird: ``POST /v3/users/{usuario}/session_key`` con ``{token, services,
+   expiring_session}`` (y la cabecera ``Access-token``) → ``{key, expires_at,
+   services}`` (del SDK que carga la web). Después REST con ``App-Id`` +
+   ``Session-key``. Usuario ``SAAS-recomotor`` (visto en las llamadas reales).
+4. Conversación = un anuncio × un comprador (``custom_type`` PART / OFFLINE_PART).
+
+Si la clave de SendBird caduca se repite desde el paso 2 (y si el JWT ha caducado,
+desde el 1): nadie tiene que copiar nada a mano.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+
+from src.chats.errores import ChatConectorError, SinCredencialesChatError
+from src.chats.modelo import (
+    ARCHIVO,
+    ENTRANTE,
+    IMAGEN,
+    SALIENTE,
+    VIA_API,
+    Adjunto,
+    Capacidades,
+    Conversacion,
+    Mensaje,
+    tipo_adjunto,
+)
+from src.lib.credencials import appdata_dir, leer_json
+
+WEB = "https://recomotor.rrr.lt"
+APP_ID = "C3B91966-A56D-48C8-AFA2-ACF069E0D84A"
+SENDBIRD = f"https://api-{APP_ID.lower()}.sendbird.com/v3"
+USUARIO = "SAAS-recomotor"
+URL_CHAT = f"{WEB}/v2/chat"
+FICHERO_CRED = "cred_ovoko_web.json"
+FICHERO_SESION = "ovoko_web_session.json"
+VENTANA_DIAS = 14
+MAX_TEXTO = 5000
+MAX_ADJUNTOS = 10
+MAX_BYTES_ADJUNTO = 25 * 1024 * 1024
+EXTENSIONES_ENVIO = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf")
+_TIMEOUT = 40.0
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+       "Chrome/131.0.0.0 Safari/537.36")
+
+
+def cargar_credenciales() -> tuple[str, str]:
+    datos = leer_json(appdata_dir() / FICHERO_CRED)
+    email = str(datos.get("email") or "").strip()
+    password = str(datos.get("password") or "")
+    if not (email and password):
+        raise SinCredencialesChatError(
+            "Ovoko: falta el correo y la contraseña de la web (Contraseñas → «Ovoko (chat web)»).")
+    return email, password
+
+
+def _fecha_ms(valor) -> datetime:
+    try:
+        return datetime.fromtimestamp(int(valor) / 1000, tz=timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc)
+
+
+def _token_de(r: httpx.Response) -> str | None:
+    """``{"token": …}`` (JSON) o el turbo-stream de React Router de ``init.data``:
+    ``[{"_1":2},"api_chat_init",{"_3":4},"data",{"_5":6},"token","16b7…"]``."""
+    try:
+        datos = r.json()
+    except ValueError:
+        return None
+    if isinstance(datos, dict):
+        return datos.get("token") or None
+    if isinstance(datos, list) and "token" in datos:
+        i = datos.index("token")
+        valor = datos[i + 1] if i + 1 < len(datos) else None
+        return valor if isinstance(valor, str) and valor else None
+    return None
+
+
+def _sesion_caducada(r: httpx.Response) -> bool:
+    """SendBird: 400302 / 400309 / 400310 = clave de sesión caducada o no válida."""
+    try:
+        codigo = int((r.json() or {}).get("code") or 0)
+    except (ValueError, TypeError):
+        codigo = 0
+    return r.status_code == 401 or codigo in (400302, 400309, 400310)
+
+
+class ConectorOvoko:
+    clave = "ovoko"
+    nombre = "Ovoko"
+    capacidades = Capacidades(leer=True, responder=True, via=VIA_API, adjuntos=(IMAGEN, ARCHIVO))
+    instantanea = True
+
+    def __init__(self, credenciales: tuple[str, str] | None = None,
+                 sesion_fichero: Path | None = None) -> None:
+        self._email, self._password = credenciales or cargar_credenciales()
+        self._fichero = sesion_fichero or (appdata_dir() / FICHERO_SESION)
+        s = leer_json(self._fichero)
+        self._jwt = str(s.get("jwt") or "")
+        self._refresh = str(s.get("refresh") or "")
+        self._sb_key = str(s.get("sb_key") or "")
+
+    def _secretos(self, texto: str) -> str:
+        for s in (self._password, self._jwt, self._refresh, self._sb_key):
+            if s:
+                texto = texto.replace(s, "<oculto>")
+        return texto
+
+    def _guardar(self) -> None:
+        try:
+            self._fichero.write_text(json.dumps(
+                {"jwt": self._jwt, "refresh": self._refresh, "sb_key": self._sb_key}),
+                encoding="utf-8")
+        except OSError:
+            pass
+
+    # --- Web de Ovoko -------------------------------------------------------------
+    def _login(self, cli: httpx.Client) -> None:
+        try:
+            r = cli.post(f"{WEB}/api/auth", timeout=_TIMEOUT,
+                         json={"username": self._email, "password": self._password},
+                         headers={"User-Agent": _UA, "Accept": "application/json",
+                                  "Referer": f"{WEB}/v2/login"})
+        except httpx.HTTPError as e:
+            raise ChatConectorError(f"Ovoko: error de red al entrar: {e}") from None
+        if r.status_code == 401:
+            raise ChatConectorError("Ovoko: el correo o la contraseña de la web no son correctos.")
+        try:
+            datos = r.json() if r.status_code == 200 and r.content else {}
+        except ValueError:
+            datos = {}
+        if not datos.get("token"):
+            raise ChatConectorError(f"Ovoko: no se ha podido entrar (HTTP {r.status_code}).")
+        self._jwt, self._refresh = str(datos["token"]), str(datos.get("refresh_token") or "")
+        self._guardar()
+
+    def _token_sendbird(self, cli: httpx.Client) -> str:
+        estado = 0
+        for intento in range(2):
+            if not self._jwt:
+                self._login(cli)
+            try:
+                r = cli.get(f"{WEB}/v2/api/chat/init", timeout=_TIMEOUT, follow_redirects=False,
+                            headers={"User-Agent": _UA, "Accept": "application/json",
+                                     "Authorization": f"Bearer {self._jwt}",
+                                     # La página lee el JWT de estas cookies (como la web).
+                                     "Cookie": f"jwt_token={self._jwt}; "
+                                               f"refresh_token={self._refresh}"})
+            except httpx.HTTPError as e:
+                raise ChatConectorError(f"Ovoko: error de red en el chat: {e}") from None
+            estado = r.status_code
+            token = _token_de(r) if r.status_code == 200 else None
+            if not token and r.status_code == 200:
+                # Como la web: ``init.data`` en formato turbo-stream (captura del usuario).
+                r = cli.get(f"{WEB}/v2/api/chat/init.data", params={"_routes": "api_chat_init"},
+                            timeout=_TIMEOUT, follow_redirects=False, headers={
+                                "User-Agent": _UA, "Referer": URL_CHAT,
+                                "Cookie": f"jwt_token={self._jwt}; refresh_token={self._refresh}"})
+                token = _token_de(r) if r.status_code == 200 else None
+            if token:
+                return str(token)
+            if intento == 0:            # JWT caducado (401 o la web manda al login)
+                self._jwt = ""
+        raise ChatConectorError(f"Ovoko: no se ha podido abrir el chat (HTTP {estado}).")
+
+    def _clave_sendbird(self, cli: httpx.Client) -> None:
+        token = self._token_sendbird(cli)
+        try:
+            r = cli.post(f"{SENDBIRD}/users/{USUARIO}/session_key", timeout=_TIMEOUT,
+                         json={"token": token, "services": ["chat"], "expiring_session": True},
+                         headers={"App-Id": APP_ID, "Access-token": token,
+                                  "Content-Type": "application/json; charset=utf-8"})
+        except httpx.HTTPError as e:
+            raise ChatConectorError(f"Ovoko: error de red con SendBird: {e}") from None
+        try:
+            key = (r.json() or {}).get("key") if r.status_code == 200 else None
+        except ValueError:
+            key = None
+        if not key:
+            raise ChatConectorError(f"Ovoko: SendBird no ha dado la sesión (HTTP {r.status_code}).")
+        self._sb_key = str(key)
+        self._guardar()
+
+    def _sb(self, cli: httpx.Client, metodo: str, ruta: str, **kwargs) -> dict:
+        extra = kwargs.pop("headers", {})
+        for intento in range(2):
+            if not self._sb_key:
+                self._clave_sendbird(cli)
+            try:
+                r = cli.request(metodo, f"{SENDBIRD}{ruta}", timeout=_TIMEOUT,
+                                headers={"App-Id": APP_ID, "Session-key": self._sb_key, **extra},
+                                **kwargs)
+            except httpx.HTTPError as e:
+                raise ChatConectorError(f"Ovoko: error de red con SendBird: {e}") from None
+            if r.status_code in (400, 401, 403) and intento == 0 and _sesion_caducada(r):
+                self._sb_key = ""
+                continue
+            if r.status_code >= 400:
+                raise ChatConectorError(self._secretos(
+                    f"Ovoko (SendBird): HTTP {r.status_code}: {r.text[:200]}"))
+            return r.json() if r.content else {}
+        raise ChatConectorError("Ovoko: la sesión de SendBird no es válida.")
+
+    # --- Lectura -------------------------------------------------------------------
+    def conversaciones(self, cli: httpx.Client, desde: datetime | None) -> list[Conversacion]:
+        datos = self._sb(cli, "GET", f"/users/{USUARIO}/my_group_channels", params={
+            "limit": "100", "order": "latest_last_message", "show_member": "true",
+            "show_empty": "false", "custom_types": "PART,OFFLINE_PART"})
+        limite = datetime.now(timezone.utc) - timedelta(days=VENTANA_DIAS)
+        salida = []
+        for canal in datos.get("channels") or []:
+            conv = self._conv(canal)
+            if conv.pendiente or (conv.fecha_ultimo and conv.fecha_ultimo >= limite):
+                salida.append(conv)
+        return salida
+
+    def _conv(self, canal: dict) -> Conversacion:
+        ultimo = canal.get("last_message") or {}
+        autor = (ultimo.get("user") or {}).get("user_id") or ""
+        comprador = next((m for m in canal.get("members") or []
+                          if m.get("user_id") != USUARIO), {})
+        texto = str(ultimo.get("message") or "")
+        if ultimo.get("type") == "FILE":
+            nombre = str(ultimo.get("name") or (ultimo.get("file") or {}).get("name") or "")
+            texto = f"[{tipo_adjunto('', nombre)}]"
+        return Conversacion(
+            plataforma=self.clave, id_externo=str(canal.get("channel_url")),
+            cliente=str(comprador.get("nickname") or "Comprador de Ovoko"),
+            referencia=str(canal.get("name") or ""),
+            fecha_ultimo=_fecha_ms(ultimo.get("created_at") or canal.get("created_at")),
+            ultimo_texto=texto,
+            ultima_direccion=SALIENTE if autor == USUARIO else ENTRANTE,
+            no_leidos=int(canal.get("unread_message_count") or 0),
+            estado_plataforma=str(canal.get("custom_type") or ""), url_portal=URL_CHAT)
+
+    def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:
+        datos = self._sb(cli, "GET", f"/group_channels/{conv.id_externo}/messages", params={
+            "message_ts": "9999999999999", "prev_limit": "100", "next_limit": "0",
+            "include": "true", "reverse": "false"})
+        salida = []
+        for m in datos.get("messages") or []:
+            if m.get("type") == "ADMM":            # avisos del sistema de Ovoko
+                continue
+            usuario = m.get("user") or {}
+            adjuntos = []
+            if m.get("type") == "FILE":
+                f = m.get("file") or {}
+                nombre = str(f.get("name") or m.get("name") or "archivo")
+                adjuntos.append(Adjunto(tipo_adjunto("", nombre, str(f.get("type") or "")),
+                                        str(f.get("url") or m.get("url") or ""), nombre))
+            salida.append(Mensaje(
+                str(m.get("message_id")),
+                SALIENTE if usuario.get("user_id") == USUARIO else ENTRANTE,
+                str(m.get("message") or ""), _fecha_ms(m.get("created_at")),
+                autor=str(usuario.get("nickname") or ""), adjuntos=adjuntos))
+        return salida
+
+    # --- Responder -----------------------------------------------------------------
+    @staticmethod
+    def _validar(rutas: list[Path]) -> None:
+        if len(rutas) > MAX_ADJUNTOS:
+            raise ValueError(f"Como mucho {MAX_ADJUNTOS} archivos por mensaje.")
+        for r in rutas:
+            if r.suffix.lower() not in EXTENSIONES_ENVIO:
+                raise ValueError(f"{r.name}: en Ovoko solo imágenes y PDF.")
+            if not r.is_file():
+                raise ValueError(f"No se encuentra {r}.")
+            if r.stat().st_size > MAX_BYTES_ADJUNTO:
+                raise ValueError(f"{r.name} pasa de 25 MB.")
+
+    def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
+                  adjuntos=None) -> Mensaje:
+        rutas = [Path(a) for a in adjuntos or []]
+        self._validar(rutas)
+        texto = (texto or "").strip()
+        if not texto and not rutas:
+            raise ValueError("El mensaje está vacío.")
+        if len(texto) > MAX_TEXTO:
+            raise ValueError(f"Ovoko: como mucho {MAX_TEXTO} caracteres.")
+        ruta_msg = f"/group_channels/{conv.id_externo}/messages"
+        if texto:
+            self._sb(cli, "POST", ruta_msg, json={
+                "message_type": "MESG", "user_id": USUARIO, "message": texto})
+        enviados = []
+        for r in rutas:
+            mime = mimetypes.guess_type(r.name)[0] or "application/octet-stream"
+            res = self._sb(cli, "POST", ruta_msg,
+                           data={"message_type": "FILE", "user_id": USUARIO},
+                           files={"file": (r.name, r.read_bytes(), mime)})
+            url = str((res.get("file") or {}).get("url") or res.get("url") or "")
+            tipo = tipo_adjunto("", r.name, mime)
+            enviados.append(Adjunto(tipo, url, r.name, local=str(r) if tipo == IMAGEN else ""))
+        ahora = datetime.now(timezone.utc)
+        return Mensaje(f"local-{ahora.timestamp():.0f}", SALIENTE, texto, ahora,
+                       autor="VOTools", adjuntos=enviados)
