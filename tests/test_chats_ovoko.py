@@ -11,6 +11,36 @@ from src.chats import ovoko as ov
 from src.chats.modelo import ENTRANTE, IMAGEN, SALIENTE
 
 AHORA_MS = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+
+@pytest.fixture(autouse=True)
+def _sin_curl_cffi(monkeypatch):
+    """Sin red de verdad: los archivos van como ``files=`` de httpx (sin CurlMime)."""
+    import sys
+    monkeypatch.setitem(sys.modules, "curl_cffi", None)
+
+
+class _ClientePrueba:
+    """httpx con los parámetros de curl-cffi que usa el conector (allow_redirects).
+    Desde que el conector crea su propio cliente (curl-cffi), hay que dárselo con
+    ``crear_cliente``: si no, las pruebas salían a SendBird de verdad."""
+
+    def __init__(self, transporte) -> None:
+        self._cli = httpx.Client(transport=transporte)
+
+    def _arreglar(self, kwargs: dict) -> dict:
+        if "allow_redirects" in kwargs:
+            kwargs["follow_redirects"] = kwargs.pop("allow_redirects")
+        return kwargs
+
+    def get(self, url, **kwargs):
+        return self._cli.get(url, **self._arreglar(kwargs))
+
+    def post(self, url, **kwargs):
+        return self._cli.post(url, **self._arreglar(kwargs))
+
+    def request(self, metodo, url, **kwargs):
+        return self._cli.request(metodo, url, **self._arreglar(kwargs))
 HORA = 3600 * 1000
 
 CANALES = {"channels": [
@@ -73,8 +103,9 @@ def _conector(tmp_path, llamadas, *, sb_caduca=False, jwt_caducado=False):
     sesion = tmp_path / "ses.json"
     sesion.write_text(json.dumps({"jwt": "JWT1", "refresh": "R1",
                                   "sb_key": "VIEJA" if sb_caduca else "SKEY"}))
-    con = ov.ConectorOvoko(("info@x.com", "pw"), sesion)
-    return con, httpx.Client(transport=httpx.MockTransport(manejar)), sesion
+    cli = _ClientePrueba(httpx.MockTransport(manejar))
+    con = ov.ConectorOvoko(("info@x.com", "pw"), sesion, crear_cliente=lambda: cli)
+    return con, cli, sesion
 
 
 def test_lista_y_renueva_la_clave_caducada(tmp_path):
@@ -154,11 +185,10 @@ def test_ofertas_se_leen_en_lugar_de_view_offer_on_desktop():
                                   "message_initiated_by": "buyer"})}
     assert ov.es_oferta(oferta) and not ov.es_oferta({"custom_type": ""})
     assert ov.texto_oferta(oferta, "11.8400") == (
-        "💶 Oferta del comprador: 8,30 € IVA incluido (anuncio: 11,84 €). "
-        "Para aceptarla o rechazarla, «Abrir en su web».")
+        "💶 El comprador envió una oferta: 8,30 € IVA incl. (anuncio: 11,84 €).")
     contra = {**oferta, "data": json.dumps({"offer_price": {"amount": "1250"},
                                             "is_counter": True,
                                             "message_initiated_by": "seller"})}
-    assert ov.texto_oferta(contra).startswith("💶 Nuestra contraoferta: 1.250,00 €.")
+    assert ov.texto_oferta(contra).startswith("💶 Has enviado una oferta: 1.250,00 €.")
     aceptada = {**oferta, "custom_type": "PRICE_NEGOTIATION_ACCEPTED"}
-    assert ov.texto_oferta(aceptada) == "✅ Oferta aceptada: 8,30 € IVA incluido."
+    assert ov.texto_oferta(aceptada) == "✅ Oferta aceptada: 8,30 € IVA incl."

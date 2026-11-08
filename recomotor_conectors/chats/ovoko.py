@@ -132,6 +132,11 @@ def _euros(cantidad, moneda: str = "EUR") -> str:
     return f"{valor} €" if moneda in ("", "EUR") else f"{valor} {moneda}"
 
 
+def _punto(texto: str) -> str:
+    """Punto final sin repetir el de «IVA incl.» («… IVA incl..» se veía mal)."""
+    return texto if texto.endswith(".") else f"{texto}."
+
+
 def texto_oferta(m: dict, precio_anuncio=None) -> str:
     datos = _json(m.get("data"))
     estado = str(m.get("custom_type") or "").removeprefix("PRICE_NEGOTIATION_")
@@ -140,9 +145,9 @@ def texto_oferta(m: dict, precio_anuncio=None) -> str:
     iva = " IVA incl." if datos.get("is_price_with_vat") else ""
     anuncio = f" (anuncio: {_euros(precio_anuncio)})" if _euros(precio_anuncio) else ""
     if estado in _ESTADOS_OFERTA:
-        return f"{_ESTADOS_OFERTA[estado]}" + (f": {precio}{iva}" if precio else "") + "."
+        return _punto(f"{_ESTADOS_OFERTA[estado]}" + (f": {precio}{iva}" if precio else ""))
     if datos.get("message_initiated_by") == "seller":
-        return f"💶 Has enviado una oferta: {precio}{iva}."
+        return _punto(f"💶 Has enviado una oferta: {precio}{iva}")
     return f"💶 El comprador envió una oferta: {precio}{iva}{anuncio}."
 
 
