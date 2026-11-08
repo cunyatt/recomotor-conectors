@@ -37,7 +37,11 @@ from src.lib.credencials import appdata_dir, leer_json
 
 FICHERO_CLIENTE = "cred_gmail_cliente.json"
 FICHERO_TOKEN = "cred_gmail_token.json"
-SCOPE = "https://www.googleapis.com/auth/gmail.modify"
+SCOPE_GMAIL = "https://www.googleapis.com/auth/gmail.modify"
+# Drive (07/11/2026): para dar un enlace público temporal a los archivos que se
+# envían por respond.io. ``drive.file`` = solo los ficheros que crea VOTools.
+SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.file"
+SCOPE = f"{SCOPE_GMAIL} {SCOPE_DRIVE}"   # una sola autorización para las dos
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -154,8 +158,15 @@ def autorizar(abrir: Callable[[str], object] = webbrowser.open, espera: float = 
         sesion._guardar_acceso(datos)
         correo = str(sesion.perfil(cli).get("emailAddress", "")).lower()
     comprobar_cuenta(correo)
-    _guardar_token({"refresh_token": datos["refresh_token"], "email": correo})
+    _guardar_token({"refresh_token": datos["refresh_token"], "email": correo,
+                    "scope": str(datos.get("scope") or "")})
     return correo
+
+
+def tiene_permiso_drive() -> bool:
+    """¿La autorización de este PC incluye Drive? Las anteriores al 07/11/2026 solo
+    tienen Gmail: hay que volver a «Conectar Gmail»."""
+    return SCOPE_DRIVE in str(leer_json(appdata_dir() / FICHERO_TOKEN).get("scope") or "")
 
 
 # --- Sesión -----------------------------------------------------------------
