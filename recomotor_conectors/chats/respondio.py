@@ -40,6 +40,18 @@ Comprobado de verdad (solo lectura, 07/11/2026, espacio 224963):
 - ``message/list?limit=1`` da el último mensaje (texto de la lista y quién habló
   último; más fiable que comparar las horas del canal).
 
+Ventana de 24 h de WhatsApp (pedido del usuario 09/11/2026): pasadas 24 h desde el
+último mensaje del CLIENTE, WhatsApp solo deja enviar plantillas aprobadas por Meta.
+Se mira ``lastIncomingMessageTime`` del canal (se relee justo antes de enviar). Con la
+ventana cerrada, lo escrito va como parámetro {{1}} de la plantilla «mensaje limpio»
+(``mensajerecomotor``: «Hola, {{1}}\n\nEquipo Recomotor.»). Visto de verdad
+09/11/2026 con ``GET /space/channel`` (un canal, 299345 «Whatsapp Business») y
+``GET /space/channel/{id}/template`` (3 plantillas aprobadas, todas ``es``; ninguna se
+llama «mensaje_limpio»). Formato del envío: OpenAPI «Messaging» (``message {type:
+whatsapp_template, template {name, languageCode, components [{type: body, text,
+parameters [{type: text, text}]}]}}``); el ``text`` del cuerpo tiene que ir (si no,
+respond.io no lo pinta en su bandeja).
+
 Credenciales de ESTE PC (decisión del usuario 07/11/2026: cada PC a mano, NO
 van en el paquete del instalador porque dan acceso a todos los WhatsApp):
 ``%APPDATA%\\RecomotorAHK\\cred_respondio.json`` ``{"token", "space_id"}``.
@@ -94,6 +106,32 @@ _TIPO_RIO = {IMAGEN: "image", VIDEO: "video", AUDIO: "audio", ARCHIVO: "file"}
 FILTRO_ABIERTAS = {"$or": [{"category": "contactField", "field": "status",
                             "operator": "isEqualTo", "value": v} for v in ESTADOS_ABIERTOS]}
 
+VENTANA = timedelta(hours=24)
+PLANTILLA_LIBRE = "mensajerecomotor"            # la «mensaje limpio»: Hola, {{1}} …
+TEXTO_PLANTILLA_LIBRE = "Hola, {{1}}\n\nEquipo Recomotor."
+MAX_PARAMETRO = 900          # el cuerpo de una plantilla admite 1024 caracteres
+
+
+def ventana_cerrada(ultimo_entrante: datetime | None, ahora: datetime | None = None) -> bool:
+    """True si ya no se puede escribir libremente: más de 24 h desde el último mensaje
+    del cliente (o el cliente nunca ha escrito)."""
+    if ultimo_entrante is None:
+        return True
+    return (ahora or datetime.now(timezone.utc)) - ultimo_entrante > VENTANA
+
+
+def parametro_plantilla(texto: str) -> str:
+    """Meta no acepta saltos de línea, tabuladores ni más de 4 espacios seguidos dentro
+    de un parámetro: todo a una línea."""
+    limpio = " ".join((texto or "").split())
+    if not limpio:
+        raise ValueError("El mensaje está vacío.")
+    if len(limpio) > MAX_PARAMETRO:
+        raise ValueError(f"Con la ventana de 24 h cerrada, el mensaje admite como mucho "
+                         f"{MAX_PARAMETRO} caracteres (va dentro de una plantilla).")
+    return limpio
+
+
 _ORIGEN = {"ai_agent": "Agente IA", "workflow": "Automatización", "broadcast": "Difusión",
            "api": "API", "echo": "WhatsApp (móvil / otra app)"}
 
@@ -136,6 +174,7 @@ class ConectorRespondio:
         self._equipos: dict[str, str] = {}             # id agente → nombre del equipo
         self._id_equipo: dict[str, int] = {}           # nombre del equipo → id (orden)
         self._no_asignables: set[str] = set()          # agentes IA (rol agent, sin equipo)
+        self._plantilla: dict | None = None            # la «mensaje limpio» (de la API)
 
     def _secretos(self, texto: str) -> str:
         return texto.replace(self._token, "<oculto>") if self._token else texto
@@ -261,6 +300,7 @@ class ConectorRespondio:
         # {commentId, text, mentionedUserIds, sender} SIN fecha). La API da todo del más
         # nuevo al más viejo: se invierte (los ids de comentario y de mensaje no se
         # pueden comparar entre sí).
+        self._ultimo_entrante(cli, conv)   # al día: ¿sigue abierta la ventana de 24 h?
         items = self._paginas(cli, "GET", f"/contact/id:{conv.id_externo}/message/list",
                               maximo=_MAX_PAGINAS_MENSAJES,
                               params={"limit": str(_LIMITE_MENSAJES),
@@ -292,6 +332,65 @@ class ConectorRespondio:
                 texto=str(msg.get("caption") or "") if adjuntos else _texto(msg), fecha=f,
                 autor=_autor(m.get("sender") or {}, agentes), original=m, adjuntos=adjuntos))
         return salida
+
+    def _ultimo_entrante(self, cli: httpx.Client, conv: Conversacion) -> datetime | None:
+        """Relee ``lastIncomingMessageTime`` de los canales y lo guarda en la conversación."""
+        canales = self._pedir(cli, "GET", f"/contact/id:{conv.id_externo}/channels").get(
+            "items") or []
+        entrante = max((f for f in (fecha_epoch(x.get("lastIncomingMessageTime"))
+                                    for x in canales) if f), default=None)
+        if entrante:
+            conv.extra["ultimo_entrante"] = entrante.isoformat()
+        else:
+            conv.extra.pop("ultimo_entrante", None)
+        return entrante
+
+    def _plantilla_libre(self, cli: httpx.Client) -> dict:
+        """La plantilla «mensaje limpio» tal como la tiene respond.io (idioma y texto);
+        si la API no la da, la conocida."""
+        if self._plantilla is None:
+            self._plantilla = {"name": PLANTILLA_LIBRE, "languageCode": "es",
+                               "text": TEXTO_PLANTILLA_LIBRE}
+            try:
+                canales = self._paginas(cli, "GET", "/space/channel", params={"limit": "50"})
+                for canal in canales:
+                    if "whatsapp" not in str(canal.get("source") or ""):
+                        continue
+                    for t in self._paginas(cli, "GET",
+                                           f"/space/channel/{canal.get('id')}/template",
+                                           params={"limit": "100"}):
+                        if t.get("name") != PLANTILLA_LIBRE:
+                            continue
+                        cuerpo = next((c for c in t.get("components") or []
+                                       if c.get("type") == "body"), {})
+                        self._plantilla = {
+                            "name": PLANTILLA_LIBRE,
+                            "languageCode": str(t.get("languageCode") or "es"),
+                            "text": str(cuerpo.get("text") or TEXTO_PLANTILLA_LIBRE)}
+            except ChatConectorError:
+                pass
+        return self._plantilla
+
+    def enviar_plantilla(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
+        """Con la ventana de 24 h cerrada: el texto va dentro de la plantilla."""
+        parametro = parametro_plantilla(texto)
+        p = self._plantilla_libre(cli)
+        datos = self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message", json={
+            "message": {"type": "whatsapp_template", "template": {
+                "name": p["name"], "languageCode": p["languageCode"],
+                "components": [{"type": "body", "text": p["text"],
+                                "parameters": [{"type": "text", "text": parametro}]}]}}})
+        ahora = datetime.now(timezone.utc)
+        return Mensaje(id_externo=str(datos.get("messageId") or f"local-{ahora.timestamp():.0f}"),
+                       direccion=SALIENTE, texto=p["text"].replace("{{1}}", parametro),
+                       fecha=ahora, autor="VOTools", original=datos)
+
+    def exigir_ventana(self, cli: httpx.Client, conv: Conversacion) -> None:
+        if ventana_cerrada(self._ultimo_entrante(cli, conv)):
+            raise ChatConectorError(
+                "Han pasado más de 24 h desde el último mensaje del cliente: WhatsApp solo "
+                "deja enviar la plantilla (escribe el texto y pulsa «Enviar plantilla»). "
+                "Los archivos, cuando el cliente vuelva a escribir.")
 
     # --- Gestión de la conversación (pedido por el usuario 07/11/2026) ---------
     def comentar(self, cli: httpx.Client, conv: Conversacion, texto: str) -> Mensaje:
@@ -375,6 +474,7 @@ class ConectorRespondio:
     def enviar_imagenes_url(self, cli: httpx.Client, conv: Conversacion,
                             urls: list[str]) -> int:
         """Imágenes ya públicas (p. ej. las del ERP en S3): un mensaje por imagen."""
+        self.exigir_ventana(cli, conv)
         for url in urls:
             self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message", json={
                 "message": {"type": "attachment", "attachment": {"type": "image", "url": url}}})
@@ -385,6 +485,7 @@ class ConectorRespondio:
         """Un archivo ya público (p. ej. la factura de VO en S3). respond.io le pone
         el nombre del final de la URL (no hace caso de ``fileName``; probado
         07/11/2026)."""
+        self.exigir_ventana(cli, conv)
         self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message", json={
             "message": {"type": "attachment", "attachment": {"type": "file", "url": url}}})
         ahora = datetime.now(timezone.utc)
@@ -394,11 +495,14 @@ class ConectorRespondio:
     def responder(self, cli: httpx.Client, conv: Conversacion, texto: str,
                   adjuntos: list | None = None) -> Mensaje:
         if adjuntos:
+            self.exigir_ventana(cli, conv)
             return self._enviar_adjuntos(cli, conv, (texto or "").strip(),
                                          [Path(a) for a in adjuntos])
         texto = (texto or "").strip()
         if not texto:
             raise ValueError("El mensaje está vacío.")
+        if ventana_cerrada(self._ultimo_entrante(cli, conv)):
+            return self.enviar_plantilla(cli, conv, texto)
         datos = self._pedir(cli, "POST", f"/contact/id:{conv.id_externo}/message",
                             json={"message": {"type": "text", "text": texto}})
         ahora = datetime.now(timezone.utc)
