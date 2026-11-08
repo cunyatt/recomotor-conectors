@@ -284,7 +284,9 @@ class ConectorOpisto:
         cliente, pieza = _hijo(c, "Client"), _hijo(c, "Part")
         nombre = " ".join(x for x in (_txt(cliente, "Prenom"), _txt(cliente, "Nom")) if x)
         vehiculo = " ".join(x for x in (_txt(pieza, "Marque"), _txt(pieza, "ModeleAlim")) if x)
-        referencia = " · ".join(x for x in (_txt(pieza, "Nom"), vehiculo) if x)
+        galaxy = _txt(pieza, "GalaxyId")       # = id_referencia_plataforma del ERP
+        referencia = " · ".join(x for x in (f"ID {galaxy}" if galaxy else "",
+                                            _txt(pieza, "Nom"), vehiculo) if x)
         ultimo = hilo[-1] if hilo else None
         pendiente = bool(ultimo and ultimo[1])
         return Conversacion(
@@ -296,7 +298,7 @@ class ConectorOpisto:
             no_leidos=sum(1 for m in hilo if m[1] and not m[2]),
             estado_plataforma="Sin responder" if pendiente else "Respondida",
             extra={"creacion": _txt(c, "CreationDate"), "id_global": _txt(c, "GlobalRequestID"),
-                   "id_pieza_opisto": _txt(pieza, "Id"), "galaxy_id": _txt(pieza, "GalaxyId"),
+                   "id_pieza_opisto": _txt(pieza, "Id"), "galaxy_id": galaxy,
                    "correo": _txt(cliente, "Mail")})
 
     def mensajes(self, cli: httpx.Client, conv: Conversacion) -> list[Mensaje]:

@@ -81,7 +81,7 @@ def test_lista_solo_abiertas_y_lee_el_hilo():
     convs = con.conversaciones(None, None)
     assert [c.id_externo for c in convs] == ["45796772"]          # la cerrada fuera
     c = convs[0]
-    assert c.cliente == "Jean Dupont" and c.referencia == "Cardán derecho · MITSUBISHI GALLOPER"
+    assert c.cliente == "Jean Dupont" and c.referencia == "ID 560557 · Cardán derecho · MITSUBISHI GALLOPER"
     assert c.pendiente and c.no_leidos == 1 and c.ultimo_texto == "Bonjour, diamètre ?"
     assert c.extra["galaxy_id"] == "560557"
     msgs = con.mensajes(None, c)
