@@ -38,8 +38,8 @@ from xml.sax.saxutils import escape
 
 import httpx
 
-from src.chats.errores import ChatConectorError
-from src.chats.modelo import Adjunto, fecha_iso, tipo_adjunto
+from recomotor_conectors.chats.errores import ChatConectorError
+from recomotor_conectors.chats.modelo import Adjunto, fecha_iso, tipo_adjunto
 
 URL = "https://api.ebay.com/ws/api.dll"
 NS = "{urn:ebay:apis:eBLBaseComponents}"

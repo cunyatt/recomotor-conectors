@@ -66,8 +66,8 @@ from pathlib import Path
 
 import httpx
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ARCHIVO,
     AUDIO,
     COMENTARIO,
@@ -84,7 +84,7 @@ from src.chats.modelo import (
     fecha_iso,
     tipo_adjunto,
 )
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 FICHERO = "cred_respondio.json"
 API = "https://api.respond.io/v2"
@@ -436,14 +436,14 @@ class ConectorRespondio:
     # --- Escritura ------------------------------------------------------------
     def _drive(self):
         if self._alojamiento is None:
-            from src.chats.drive import DriveTemporal
+            from recomotor_conectors.chats.drive import DriveTemporal
             self._alojamiento = DriveTemporal()
         return self._alojamiento
 
     def _enviar_adjuntos(self, cli: httpx.Client, conv: Conversacion, texto: str,
                          rutas: list[Path]) -> Mensaje:
         """Archivos por enlace público temporal de Google Drive (la API de respond.io
-        solo acepta URL; ver ``src.chats.drive``). Primero se suben todos: si uno
+        solo acepta URL; ver ``recomotor_conectors.chats.drive``). Primero se suben todos: si uno
         falla no se envía nada. Luego el texto (si hay) y un mensaje por archivo."""
         if len(rutas) > MAX_ADJUNTOS:
             raise ValueError(f"Como mucho {MAX_ADJUNTOS} archivos por mensaje.")

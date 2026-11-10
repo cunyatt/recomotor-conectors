@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from src.chats import francecasse as fc
-from src.chats.errores import ChatConectorError
-from src.chats.modelo import ARCHIVO, ENTRANTE, SALIENTE, Conversacion
+from recomotor_conectors.chats import francecasse as fc
+from recomotor_conectors.chats.errores import ChatConectorError
+from recomotor_conectors.chats.modelo import ARCHIVO, ENTRANTE, SALIENTE, Conversacion
 
 
 def _dia(dias_atras: int) -> str:

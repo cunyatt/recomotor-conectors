@@ -25,10 +25,10 @@ from pathlib import Path
 
 import httpx
 
-import src.marketplaces.ebay.client as eb
-from src.chats import ebay_trading as et
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+import recomotor_conectors.marketplaces.ebay.client as eb
+from recomotor_conectors.chats import ebay_trading as et
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ENTRANTE,
     IMAGEN,
     SALIENTE,

@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import httpx
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 FICHERO = "cred_deepl.json"
 URL_PRO = "https://api.deepl.com/v2/translate"

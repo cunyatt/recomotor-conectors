@@ -2,8 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
-from src.chats import cache as ch
-from src.chats.modelo import (
+from recomotor_conectors.chats import cache as ch
+from recomotor_conectors.chats.modelo import (
     ENTRANTE,
     SALIENTE,
     Conversacion,

@@ -37,8 +37,8 @@ except ImportError:
 
 _HTTP_ERRORS = (httpx.HTTPError, _CurlRequestException)
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ARCHIVO,
     ENTRANTE,
     IMAGEN,
@@ -50,7 +50,7 @@ from src.chats.modelo import (
     Mensaje,
     tipo_adjunto,
 )
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 WEB = "https://www.recambiofacil.com"
 URL_CHAT = f"{WEB}/login/historicoConversaciones"

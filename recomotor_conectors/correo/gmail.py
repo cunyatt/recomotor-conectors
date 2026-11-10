@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 FICHERO_CLIENTE = "cred_gmail_cliente.json"
 FICHERO_TOKEN = "cred_gmail_token.json"

@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.chats import opisto as op
-from src.chats.errores import ChatConectorError
-from src.chats.modelo import ENTRANTE, SALIENTE
+from recomotor_conectors.chats import opisto as op
+from recomotor_conectors.chats.errores import ChatConectorError
+from recomotor_conectors.chats.modelo import ENTRANTE, SALIENTE
 
 EX = op.NS_EXCHANGE
 SP = "http://schemas.datacontract.org/2004/07/Opisto.Shared.Models.Specific"

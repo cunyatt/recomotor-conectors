@@ -16,7 +16,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from src.chats.modelo import (
+from recomotor_conectors.chats.modelo import (
     Adjunto,
     Conversacion,
     Mensaje,
@@ -24,7 +24,7 @@ from src.chats.modelo import (
     fusionar_conversaciones,
     fusionar_mensajes,
 )
-from src.lib.credencials import appdata_dir
+from recomotor_conectors.credencials import appdata_dir
 
 _CERROJO = threading.Lock()
 FICHERO = "chats_cache.json"

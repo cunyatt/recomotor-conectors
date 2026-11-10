@@ -46,7 +46,7 @@ from pathlib import Path
 import httpx
 from bs4 import BeautifulSoup
 
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 try:
     from curl_cffi.requests import RequestException as _CurlRequestException

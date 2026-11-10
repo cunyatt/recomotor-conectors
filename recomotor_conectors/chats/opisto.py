@@ -1,7 +1,7 @@
 """Chats de Opisto: las «demandes d'information» de Opisto Connect.
 
 Capturado de verdad con mitmproxy (08/11/2026, Opisto Connect 3.11.6.2). Mismo
-envoltorio WCF/XML y mismo login que ``src/marketplaces/opisto/client.py``:
+envoltorio WCF/XML y mismo login que ``recomotor_conectors/marketplaces/opisto/client.py``:
 
 - Lista: ``GetInformationRequests(SearchFilter{CasseID, EndDate, RequestTypeArray
   [1, 2], StartDate}, DateTime 9999-12-31…)`` → ``PartInfoRequest{Id, Client{Prenom,
@@ -27,8 +27,8 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import ENTRANTE, SALIENTE, VIA_API, Capacidades, Conversacion, Mensaje
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import ENTRANTE, SALIENTE, VIA_API, Capacidades, Conversacion, Mensaje
 
 NS_EXCHANGE = "http://schemas.datacontract.org/2004/07/Opisto.Shared.Models.Specific.Exchange"
 NS_MODELS = "http://schemas.datacontract.org/2004/07/Opisto.Shared.Models"
@@ -237,7 +237,7 @@ class ConectorOpisto:
     instantanea = True   # cada consulta devuelve la bandeja entera (ventana de días)
 
     def __init__(self, sesion=None) -> None:
-        from src.marketplaces.opisto import client as oc
+        from recomotor_conectors.marketplaces.opisto import client as oc
         self._oc = oc
         if sesion is None:
             try:

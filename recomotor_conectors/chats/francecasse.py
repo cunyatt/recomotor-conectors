@@ -1,6 +1,6 @@
 """Chats de FranceCasse: «Messages» del portal de vendedor (pro.francecasse.fr,
 módulo jmarketplace). Sin API: páginas HTML con la misma sesión que
-``src/marketplaces/francecasse/client.py``.
+``recomotor_conectors/marketplaces/francecasse/client.py``.
 
 Visto de verdad (08/11/2026):
 
@@ -35,8 +35,8 @@ from pathlib import Path
 import httpx
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ARCHIVO,
     ENTRANTE,
     IMAGEN,
@@ -234,7 +234,7 @@ class ConectorFranceCasse:
     instantanea = True   # cada consulta devuelve la bandeja entera (ventana de días)
 
     def __init__(self, sesion=None, crear_cliente=None) -> None:
-        from src.marketplaces.francecasse import client as fc
+        from recomotor_conectors.marketplaces.francecasse import client as fc
         self._fc = fc
         if sesion is None:
             try:

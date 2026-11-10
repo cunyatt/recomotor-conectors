@@ -2,7 +2,7 @@
 
 La pantalla «Mensajes» del backoffice (``/backoffice/?pag=msg``) es un iframe con
 Support Board 3.6 (``/chat/admin.php``). Comprobado de verdad el 07/11/2026 con la
-sesión del backoffice (la misma de ``src.marketplaces.ecooparts``):
+sesión del backoffice (la misma de ``recomotor_conectors.marketplaces.ecooparts``):
 
 - Al abrir ``?pag=msg`` la página pone la cookie ``sb-login`` (va en el HTML:
   ``document.cookie = 'sb-login=' + '<token>'``). Con ella y el PHPSESSID se habla
@@ -53,8 +53,8 @@ from urllib.parse import urlencode
 
 import httpx
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ARCHIVO,
     ENTRANTE,
     IMAGEN,
@@ -143,7 +143,7 @@ class ConectorEcooparts:
     instantanea = True   # cada consulta devuelve la bandeja entera (ventana de días)
 
     def __init__(self, sesion=None, crear_cliente=None) -> None:
-        from src.marketplaces.ecooparts import client as ec
+        from recomotor_conectors.marketplaces.ecooparts import client as ec
         self._ec = ec
         if sesion is None:
             try:

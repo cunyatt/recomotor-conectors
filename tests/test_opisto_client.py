@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-import src.marketplaces.opisto.client as oc
+import recomotor_conectors.marketplaces.opisto.client as oc
 
 
 class _MockTransport(httpx.BaseTransport):

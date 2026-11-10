@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from src.chats import ovoko as ov
-from src.chats.modelo import ENTRANTE, IMAGEN, SALIENTE
+from recomotor_conectors.chats import ovoko as ov
+from recomotor_conectors.chats.modelo import ENTRANTE, IMAGEN, SALIENTE
 
 AHORA_MS = int(datetime.now(timezone.utc).timestamp() * 1000)
 
@@ -164,7 +164,7 @@ def test_validaciones_y_credenciales(tmp_path, monkeypatch):
     exe.write_bytes(b"x")
     with pytest.raises(ValueError, match="solo imágenes y PDF"):
         con.responder(cli, conv, "hola", [str(exe)])
-    from src.chats.errores import SinCredencialesChatError
+    from recomotor_conectors.chats.errores import SinCredencialesChatError
     monkeypatch.setattr(ov, "appdata_dir", lambda: tmp_path)
     with pytest.raises(SinCredencialesChatError):
         ov.ConectorOvoko()

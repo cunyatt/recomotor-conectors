@@ -8,7 +8,7 @@ persona con el enlace», enviada con la URL de descarga directa
 (devuelve ``image/jpeg`` sin página intermedia), llegó al WhatsApp («delivered»
 en ~20 s).
 
-Drive API v3 (oficial), con el mismo OAuth que Gmail (``src.correo.gmail``, ámbito
+Drive API v3 (oficial), con el mismo OAuth que Gmail (``recomotor_conectors.correo.gmail``, ámbito
 ``drive.file`` = solo lo que crea VOTools):
 
 - Subir: ``POST https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart``
@@ -31,9 +31,9 @@ from pathlib import Path
 
 import httpx
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.correo import gmail
-from src.lib.credencials import appdata_dir
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.correo import gmail
+from recomotor_conectors.credencials import appdata_dir
 
 API = "https://www.googleapis.com/drive/v3"
 SUBIDA = "https://www.googleapis.com/upload/drive/v3/files"

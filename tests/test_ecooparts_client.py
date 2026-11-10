@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-import src.marketplaces.ecooparts.client as ec
+import recomotor_conectors.marketplaces.ecooparts.client as ec
 
 
 # --- Transport mock ---------------------------------------------------------

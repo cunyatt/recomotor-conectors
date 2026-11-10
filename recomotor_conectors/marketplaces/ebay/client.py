@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 FICHERO = "cred_ebay.json"
 TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import httpx
 
-from src.chats.modelo import IMAGEN, Mensaje
-from src.lib.credencials import appdata_dir
+from recomotor_conectors.chats.modelo import IMAGEN, Mensaje
+from recomotor_conectors.credencials import appdata_dir
 
 CARPETA = "chats_media"
 MAX_BYTES = 8 * 1024 * 1024

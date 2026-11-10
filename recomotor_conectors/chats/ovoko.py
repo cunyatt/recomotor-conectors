@@ -39,8 +39,8 @@ except ImportError:
 
 _HTTP_ERRORS = (httpx.HTTPError, _CurlRequestException)
 
-from src.chats.errores import ChatConectorError, SinCredencialesChatError
-from src.chats.modelo import (
+from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
+from recomotor_conectors.chats.modelo import (
     ARCHIVO,
     ENTRANTE,
     IMAGEN,
@@ -52,7 +52,7 @@ from src.chats.modelo import (
     Mensaje,
     tipo_adjunto,
 )
-from src.lib.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_json
 
 WEB = "https://recomotor.rrr.lt"
 APP_ID = "C3B91966-A56D-48C8-AFA2-ACF069E0D84A"
