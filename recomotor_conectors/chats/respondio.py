@@ -84,7 +84,7 @@ from recomotor_conectors.chats.modelo import (
     fecha_iso,
     tipo_adjunto,
 )
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json
 
 FICHERO = "cred_respondio.json"
 API = "https://api.respond.io/v2"
@@ -150,7 +150,7 @@ def campo_contacto(contacto: dict, nombre: str) -> str:
 
 
 def cargar_credenciales() -> tuple[str, str]:
-    datos = leer_json(appdata_dir() / FICHERO)
+    datos = leer_cred(FICHERO)
     token = str(datos.get("token") or "").strip()
     if not token:
         raise SinCredencialesChatError("Falta el token de respond.io (Contraseñas… → "

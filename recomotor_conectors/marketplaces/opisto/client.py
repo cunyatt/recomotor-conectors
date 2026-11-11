@@ -122,6 +122,8 @@ from xml.sax.saxutils import escape as _xml_escape
 
 import httpx
 
+from recomotor_conectors.credencials import leer_cred, origen_cred
+
 AUTH_BASE = "https://api-auth.opisto.com"
 LOGIN_URL = f"{AUTH_BASE}/api/authenticate/login"
 BUSINESS_BASE = "https://api-360.opisto.com/3.11.2.0/api"
@@ -226,12 +228,12 @@ def _get_ci(data: dict, clave: str) -> str:
 def cargar_credenciales() -> tuple[str, str, str]:
     """(login, password, casse_id) — casse_id cae a "6245" (el confirmado
     real en las capturas) si el fichero no lo trae."""
-    data = _leer_json_robusto(_cred_path())
+    data = leer_cred("cred_opisto.json")
     login, password, casse_id = (
         _get_ci(data, "login"), _get_ci(data, "password"), _get_ci(data, "casse_id"))
     if not (login and password):
         raise SinCredencialesOpistoError(
-            f"Faltan credenciales de Opisto en {_cred_path()} — ejecuta "
+            f"Faltan credenciales de Opisto en {origen_cred('cred_opisto.json')} — ejecuta "
             "set_Credenciales_Opisto.bat (el de RecomotorTools, misma cuenta).")
     return login, password, casse_id or "6245"
 
@@ -1110,13 +1112,13 @@ def cargar_credenciales_rest() -> tuple[str, str, str]:
     de opisto.pro — leídos de cred_opisto.json (mismo fichero que las
     credenciales WCF), claves: rest_secret_id, rest_username, rest_password.
     Configúralos con set_Credenciales_Opisto.bat."""
-    data = _leer_json_robusto(_cred_path())
+    data = leer_cred("cred_opisto.json")
     secret_id = _get_ci(data, "rest_secret_id")
     username = _get_ci(data, "rest_username")
     password = _get_ci(data, "rest_password")
     if not (secret_id and username and password):
         raise SinCredencialesOpistoError(
-            f"Faltan credenciales REST de Opisto en {_cred_path()} "
+            f"Faltan credenciales REST de Opisto en {origen_cred('cred_opisto.json')} "
             "(claves: rest_secret_id, rest_username, rest_password) -- "
             "ejecuta set_Credenciales_Opisto.bat para configurarlas.")
     return secret_id, username, password

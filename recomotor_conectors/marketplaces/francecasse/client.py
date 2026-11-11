@@ -46,7 +46,7 @@ from pathlib import Path
 import httpx
 from bs4 import BeautifulSoup
 
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json, origen_cred
 
 try:
     from curl_cffi.requests import RequestException as _CurlRequestException
@@ -136,12 +136,12 @@ def _session_path() -> Path:
 
 def cargar_credenciales() -> tuple[str, str]:
     """(email, password)"""
-    data = leer_json(_cred_path())
+    data = leer_cred("cred_francecasse.json")
     email = str(data.get("email") or data.get("username") or "").strip()
     password = str(data.get("password") or "").strip()
     if not (email and password):
         raise SinCredencialesFranceCasseError(
-            f"Faltan credenciales de FranceCasse en {_cred_path()} — "
+            f"Faltan credenciales de FranceCasse en {origen_cred('cred_francecasse.json')} — "
             "ejecuta set_Credenciales_Francecasse.bat.")
     return email, password
 
