@@ -50,7 +50,7 @@ from recomotor_conectors.chats.modelo import (
     Mensaje,
     tipo_adjunto,
 )
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json
 
 WEB = "https://www.recambiofacil.com"
 URL_CHAT = f"{WEB}/login/historicoConversaciones"
@@ -80,7 +80,7 @@ def make_client(timeout: float = _TIMEOUT):
 
 
 def cargar_credenciales() -> tuple[str, str]:
-    datos = leer_json(appdata_dir() / FICHERO_CRED)
+    datos = leer_cred(FICHERO_CRED)
     usuario = str(datos.get("email") or datos.get("usuario") or "").strip()
     password = str(datos.get("password") or "")
     if not (usuario and password):

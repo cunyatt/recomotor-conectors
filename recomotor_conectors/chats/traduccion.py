@@ -20,7 +20,7 @@ from __future__ import annotations
 import httpx
 
 from recomotor_conectors.chats.errores import ChatConectorError, SinCredencialesChatError
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json
 
 FICHERO = "cred_deepl.json"
 URL_PRO = "https://api.deepl.com/v2/translate"
@@ -50,7 +50,7 @@ def nombre(idioma: str) -> str:
 
 
 def cargar_clave() -> str:
-    clave = str(leer_json(appdata_dir() / FICHERO).get("api_key") or "").strip()
+    clave = str(leer_cred(FICHERO).get("api_key") or "").strip()
     if not clave:
         raise SinCredencialesChatError("Falta la clave de DeepL (Contraseñas… → DeepL).")
     return clave

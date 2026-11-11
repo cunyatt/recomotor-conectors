@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json
 
 FICHERO_CLIENTE = "cred_gmail_cliente.json"
 FICHERO_TOKEN = "cred_gmail_token.json"
@@ -70,7 +70,7 @@ class ClienteOAuth:
 def cargar_cliente() -> ClienteOAuth:
     # Vale el JSON tal cual lo baja Google ({"installed": {...}}) o los dos
     # campos escritos desde «Contraseñas…» (estos mandan).
-    datos = leer_json(appdata_dir() / FICHERO_CLIENTE)
+    datos = leer_cred(FICHERO_CLIENTE)
     descargado = datos.get("installed") or datos.get("web") or {}
     cid = str(datos.get("client_id") or descargado.get("client_id") or "").strip()
     secreto = str(datos.get("client_secret") or descargado.get("client_secret") or "").strip()
@@ -93,7 +93,7 @@ def comprobar_cuenta(correo: str) -> None:
 
 
 def autorizado() -> bool:
-    return bool(leer_json(appdata_dir() / FICHERO_TOKEN).get("refresh_token"))
+    return bool(leer_cred(FICHERO_TOKEN).get("refresh_token"))
 
 
 # --- Primera autorización (navegador) ---------------------------------------
@@ -166,7 +166,7 @@ def autorizar(abrir: Callable[[str], object] = webbrowser.open, espera: float = 
 def tiene_permiso_drive() -> bool:
     """¿La autorización de este PC incluye Drive? Las anteriores al 07/11/2026 solo
     tienen Gmail: hay que volver a «Conectar Gmail»."""
-    return SCOPE_DRIVE in str(leer_json(appdata_dir() / FICHERO_TOKEN).get("scope") or "")
+    return SCOPE_DRIVE in str(leer_cred(FICHERO_TOKEN).get("scope") or "")
 
 
 # --- Sesión -----------------------------------------------------------------
@@ -175,7 +175,7 @@ class SesionGmail:
     def __init__(self, cliente: ClienteOAuth | None = None, refresh_token: str | None = None):
         self.cliente = cliente or cargar_cliente()
         if refresh_token is None:
-            refresh_token = str(leer_json(appdata_dir() / FICHERO_TOKEN).get("refresh_token") or "")
+            refresh_token = str(leer_cred(FICHERO_TOKEN).get("refresh_token") or "")
         if not refresh_token:
             raise GmailSinAutorizarError("Este PC aún no ha entrado en Gmail con la cuenta.")
         self.refresh_token = refresh_token
@@ -275,6 +275,25 @@ class SesionGmail:
         """¿Algún mensaje que cumpla la búsqueda de Gmail (``q``)?"""
         datos = self._pedir(cli, "GET", "/messages", params={"q": consulta, "maxResults": "1"})
         return bool(datos.get("messages"))
+
+    def ids_hilos(self, cli: httpx.Client, consulta: str, maximo: int = 200) -> list[str]:
+        """Ids de los hilos que cumplen la búsqueda de Gmail (``q``), los más recientes primero."""
+        salida: list[str] = []
+        pagina = None
+        while len(salida) < maximo:
+            p = {"q": consulta, "maxResults": str(min(100, maximo - len(salida)))}
+            if pagina:
+                p["pageToken"] = pagina
+            datos = self._pedir(cli, "GET", "/threads", params=p)
+            salida.extend(str(h.get("id")) for h in datos.get("threads") or [] if h.get("id"))
+            pagina = datos.get("nextPageToken")
+            if not pagina:
+                break
+        return salida
+
+    def hilo(self, cli: httpx.Client, thread_id: str) -> dict:
+        """Hilo completo (``format=full``: cabeceras y cuerpo). Solo lee: no lo marca como leído."""
+        return self._pedir(cli, "GET", f"/threads/{thread_id}", params={"format": "full"})
 
     # --- Escritura ----------------------------------------------------------
     def marcar_leido(self, cli: httpx.Client, mensaje_id: str) -> None:

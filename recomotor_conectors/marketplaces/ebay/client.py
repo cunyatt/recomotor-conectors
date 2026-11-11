@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from recomotor_conectors.credencials import appdata_dir, leer_json
+from recomotor_conectors.credencials import appdata_dir, leer_cred, leer_json
 
 FICHERO = "cred_ebay.json"
 TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token"
@@ -45,7 +45,7 @@ class SinCredencialesEbayError(EbayError):
 
 
 def cargar_credenciales() -> tuple[str, str, str]:
-    datos = leer_json(appdata_dir() / FICHERO)
+    datos = leer_cred(FICHERO)
     valores = tuple(str(datos.get(k) or "").strip() for k in ("app_id", "cert_id", "refresh_token"))
     if not all(valores):
         raise SinCredencialesEbayError("Faltan las credenciales de eBay (App ID, Cert ID y "

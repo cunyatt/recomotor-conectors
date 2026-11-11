@@ -36,6 +36,8 @@ from urllib.parse import quote
 
 import httpx
 
+from recomotor_conectors.credencials import leer_cred, origen_cred
+
 try:
     from curl_cffi.requests import RequestException as _CurlRequestException
 except ImportError:
@@ -164,13 +166,13 @@ def _leer_json(p: Path) -> dict:
 
 def cargar_credenciales() -> tuple[str, str, str]:
     """(username, password, phpsessid_forçat_o_buit)"""
-    data = _leer_json(_cred_path())
+    data = leer_cred("cred_ecooparts.json")
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "").strip()
     phpsessid = str(data.get("phpsessid") or "").strip()
     if not (username and password):
         raise SinCredencialesEcoopartsError(
-            f"Faltan credenciales de Ecooparts en {_cred_path()} — "
+            f"Faltan credenciales de Ecooparts en {origen_cred('cred_ecooparts.json')} — "
             "ejecuta set_Credenciales_Ecooparts.bat.")
     return username, password, phpsessid
 
