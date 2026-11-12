@@ -16,6 +16,17 @@ envoltorio WCF/XML y mismo login que ``recomotor_conectors/marketplaces/opisto/c
   llega en la lista y ``CasseState`` = «Acknowledged» (único cambio real; el
   ``Emplacement`` traducido de la captura es ruido del cliente).
 
+Estados (captura real del 12/11/2026, Opisto Connect 3.11.6.2):
+
+- ``CasseState`` vacío = «Para leer»; «Acknowledged» = «Leído». Lo pone el
+  ``UpdateRequest`` de «Guardar y cerrar» con «Marcar como leído al cerrar»: cerrar la
+  consulta en Opisto Connect ES marcarla como leída. Abrirla (``GetMessages``) no cambia
+  nada.
+- La lista solo trae las leídas con ``IncludeReadRequest`` = true en el filtro («Incluir
+  las solicitudes leídas»).
+- ``ClientState`` lleva banderas separadas por espacios: «Acknowledged Closed» =
+  «Cerrada por el internauta». No hay que contestarlas.
+
 Las fechas llegan sin zona: son hora de España (la del PC).
 """
 
@@ -45,7 +56,8 @@ VENTANA_DIAS = 30
 POR_PAGINA = 25
 MAX_PAGINAS = 8
 MAX_TEXTO = 4000
-CERRADA = "Acknowledged"
+CERRADA = "Acknowledged"          # CasseState: «Leído» (cerrada por el desguace)
+CERRADA_CLIENTE = "Closed"        # bandera de ClientState: «Cerrada por el internauta»
 
 
 def _loc(tag: str) -> str:
@@ -114,11 +126,14 @@ def _str(valor: str, zid: int) -> str:
             f"{_escapar(valor)}</a:anyType>")
 
 
-def cuerpo_lista(casse: int, desde: datetime, hasta: datetime) -> bytes:
+def cuerpo_lista(casse: int, desde: datetime, hasta: datetime, incluir_leidas: bool = False) -> bytes:
     ns = f'xmlns="{NS_EXCHANGE}"'
+    # «Incluir las solicitudes leídas» de Opisto Connect: el campo va entre EndDate y
+    # RequestTypeArray (orden alfabético del DataContract, como en la captura).
+    leidas = f"<IncludeReadRequest {ns}>true</IncludeReadRequest>" if incluir_leidas else ""
     filtro = (f'<a:anyType z:Id="3" z:Type="Opisto.Shared.Models.Specific.Exchange.SearchFilter" '
               f'z:Assembly="{_ASM}"><CasseID {ns}>{casse}</CasseID>'
-              f"<EndDate {ns}>{_iso_local(hasta)}</EndDate>"
+              f"<EndDate {ns}>{_iso_local(hasta)}</EndDate>{leidas}"
               f'<RequestTypeArray z:Id="4" z:Size="2" {ns}><a:int>1</a:int><a:int>2</a:int>'
               f"</RequestTypeArray><StartDate {ns}>{_iso_local(desde)}</StartDate></a:anyType>")
     maximo = ('<a:anyType z:Id="5" z:Type="System.DateTime" z:Assembly="0">'
@@ -235,6 +250,9 @@ class ConectorOpisto:
     nombre = "Opisto"
     capacidades = Capacidades(leer=True, responder=True, via=VIA_API, adjuntos=())
     instantanea = True   # cada consulta devuelve la bandeja entera (ventana de días)
+    # También las leídas («Leído»), con no_leidos = 0. VOTools solo quiere las abiertas; la
+    # safata (recomotor-chat) las pide para el análisis, no para contestar.
+    incluir_leidas = False
 
     def __init__(self, sesion=None) -> None:
         from recomotor_conectors.marketplaces.opisto import client as oc
@@ -253,11 +271,13 @@ class ConectorOpisto:
         except (self._oc.SesionOpistoError, httpx.HTTPError) as e:
             raise ChatConectorError(f"Opisto: {e}") from None
 
-    def _lista(self, cli: httpx.Client, desde: datetime, hasta: datetime) -> ET.Element:
-        return self._llamar(cli, "GetInformationRequests", cuerpo_lista(self._casse, desde, hasta))
+    def _lista(self, cli: httpx.Client, desde: datetime, hasta: datetime,
+               incluir_leidas: bool = False) -> ET.Element:
+        return self._llamar(cli, "GetInformationRequests",
+                            cuerpo_lista(self._casse, desde, hasta, incluir_leidas))
 
     def _consultas(self, cli: httpx.Client, desde: datetime, hasta: datetime) -> list[ET.Element]:
-        return list(self._lista(cli, desde, hasta))
+        return list(self._lista(cli, desde, hasta, self.incluir_leidas))
 
     def _hilo(self, cli: httpx.Client, consulta: str) -> list[tuple[datetime, bool, bool, str]]:
         salida = []
@@ -276,7 +296,9 @@ class ConectorOpisto:
         ahora = datetime.now(timezone.utc)
         salida = []
         for c in self._consultas(cli, ahora - timedelta(days=VENTANA_DIAS), ahora):
-            if _txt(c, "CasseState") == CERRADA or not _txt(c, "Id"):
+            if not _txt(c, "Id"):
+                continue
+            if _txt(c, "CasseState") == CERRADA and not self.incluir_leidas:
                 continue
             hilo = self._hilo(cli, _txt(c, "Id"))
             salida.append(self._conv(c, hilo))
@@ -291,15 +313,29 @@ class ConectorOpisto:
                                             _txt(pieza, "Nom"), vehiculo) if x)
         ultimo = hilo[-1] if hilo else None
         pendiente = bool(ultimo and ultimo[1])
+        leida = _txt(c, "CasseState") == CERRADA
+        cerrada_cliente = CERRADA_CLIENTE in _txt(c, "ClientState").split()
+        # «Para leer» en Opisto Connect = CasseState vacío, lean o no los mensajes (IsRead
+        # llega a true sin que nadie la haya marcado como leída). Leídas y cerradas por el
+        # cliente: nada que contestar.
+        sin_leer = sum(1 for m in hilo if m[1] and not m[2])
+        no_leidos = 0 if leida or cerrada_cliente else max(1, sin_leer)
+        if cerrada_cliente:
+            estado = "Cerrada por el cliente"
+        elif leida:
+            estado = "Leída"
+        else:
+            estado = "Sin responder" if pendiente else "Respondida"
         return Conversacion(
             plataforma=self.clave, id_externo=_txt(c, "Id"), cliente=nombre or "Cliente",
             referencia=referencia,
             fecha_ultimo=ultimo[0] if ultimo else fecha(_txt(c, "LastUpdateDate")),
             ultimo_texto=ultimo[3] if ultimo else _txt(c, "FirstMessagePreview"),
             ultima_direccion=ENTRANTE if pendiente else SALIENTE,
-            no_leidos=sum(1 for m in hilo if m[1] and not m[2]),
-            estado_plataforma="Sin responder" if pendiente else "Respondida",
+            no_leidos=no_leidos,
+            estado_plataforma=estado,
             extra={"creacion": _txt(c, "CreationDate"), "id_global": _txt(c, "GlobalRequestID"),
+                   "leida": leida, "cerrada_cliente": cerrada_cliente,
                    "id_pieza_opisto": _txt(pieza, "Id"), "galaxy_id": galaxy,
                    "correo": _txt(cliente, "Mail")})
 
