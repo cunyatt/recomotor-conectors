@@ -20,14 +20,14 @@ def _local(d: datetime) -> str:
     return d.strftime("%Y-%m-%dT%H:%M:%S") + ".2871234"
 
 
-def _consulta(zid, cid, creada, *, cerrada=False, ref_fuera=False):
+def _consulta(zid, cid, creada, *, cerrada=False, ref_fuera=False, cliente="Acknowledged"):
     estado = "<CasseState>Acknowledged</CasseState>" if cerrada else ""
     nulo = f'<a:Annee z:Ref="{"10" if ref_fuera else zid + 3}" i:nil="true"/>'
     return (f'<RequestBase z:Id="{zid}" z:Type="Opisto.Shared.Models.Specific.Exchange.PartInfoRequest"'
             f' z:Assembly="SharedLibrary"><Id xmlns="{op.NS_MODELS}">{cid}</Id>{estado}'
             f'<Client z:Id="{zid + 1}" xmlns:a="{SP}"><Id xmlns="{op.NS_MODELS}">96</Id>'
             f'<a:Mail z:Id="{zid + 2}">client@example.fr</a:Mail><a:Nom z:Id="{zid + 3}">Dupont'
-            f"</a:Nom><a:Prenom>Jean</a:Prenom></Client><ClientState>Acknowledged</ClientState>"
+            f"</a:Nom><a:Prenom>Jean</a:Prenom></Client><ClientState>{cliente}</ClientState>"
             f"<CreationDate>{_local(creada)}</CreationDate>"
             f"<FirstMessagePreview>Bonjour…</FirstMessagePreview>"
             f"<GlobalRequestID>7366</GlobalRequestID><LastUpdateDate>{_local(creada)}"
@@ -164,3 +164,39 @@ def test_cerrar_la_segunda_del_dia_copia_lo_que_referencia_de_la_primera():
         if e.get(f"{{{Z}}}Id"):
             vistos.add(e.get(f"{{{Z}}}Id"))
     assert sorted(int(i) for i in vistos) == list(range(1, len(vistos) + 1))
+
+
+def test_por_defecto_la_lista_no_pide_las_leidas():
+    ses, _creada = _sesion()
+    op.ConectorOpisto(ses).conversaciones(None, None)
+    lista = next(b for o, b in ses.llamadas if o == "GetInformationRequests")
+    assert "IncludeReadRequest" not in lista
+
+
+def test_incluir_leidas_y_cerradas_por_el_cliente():
+    """Captura del 12/11/2026: «Leído» = CasseState Acknowledged (solo llega con
+    IncludeReadRequest), «Cerrada por el internauta» = ClientState «Acknowledged Closed».
+    Ninguna de las dos tiene nada que contestar; «Para leer» sí, aunque IsRead sea true."""
+    creada = AHORA - timedelta(days=2)
+    lista = _array("RequestBase", [
+        _consulta(2, 45822996, creada),
+        _consulta(20, 45807433, creada, cerrada=True),
+        _consulta(40, 45744048, creada, cliente="Acknowledged Closed"),
+    ])
+    hilo = _array("RequestMessage", [_msg(creada, True, "avez vous le code peinture", leido=True)])
+    ses = SesionFalsa({"GetInformationRequests": lista,
+                       "GetMessages": lambda c: hilo if '>0</a:anyType><a:anyType z:Id="6"' in c
+                       else _array("RequestMessage", [])})
+    con = op.ConectorOpisto(ses)
+    con.incluir_leidas = True
+    convs = {c.id_externo: c for c in con.conversaciones(None, None)}
+
+    filtro = next(b for o, b in ses.llamadas if o == "GetInformationRequests")
+    assert ("</EndDate><IncludeReadRequest xmlns=\"" + op.NS_EXCHANGE + "\">true</IncludeReadRequest>"
+            "<RequestTypeArray") in filtro
+
+    para_leer, leida, cerrada = convs["45822996"], convs["45807433"], convs["45744048"]
+    assert para_leer.no_leidos == 1 and not para_leer.extra["leida"]
+    assert leida.no_leidos == 0 and leida.extra["leida"] and leida.estado_plataforma == "Leída"
+    assert cerrada.no_leidos == 0 and cerrada.extra["cerrada_cliente"]
+    assert cerrada.estado_plataforma == "Cerrada por el cliente"
