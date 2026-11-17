@@ -13,7 +13,7 @@ para las operaciones de FACTURAS/PEDIDOS (distintas de las ya construidas
 en recomotor_tools/opisto_devoluciones, que solo cubre Claims/
 reclamaciones — pero mismo envoltorio genérico y mismo login):
 
-    POST https://api-360.opisto.com/3.11.2.0/api/Operation/{OperationName}
+    POST https://api-360.opisto.com/<CLIENT_VERSION>/api/Operation/{OperationName}
     Authorization: Bearer <accessToken>
     Content-Type: application/xml
 
@@ -126,8 +126,10 @@ from recomotor_conectors.credencials import leer_cred, origen_cred
 
 AUTH_BASE = "https://api-auth.opisto.com"
 LOGIN_URL = f"{AUTH_BASE}/api/authenticate/login"
-BUSINESS_BASE = "https://api-360.opisto.com/3.11.2.0/api"
-CLIENT_VERSION = "3.11.2.0"
+# Opisto puja la versió de l'API sense avís: la vella respon 503 (17/11/2026,
+# 3.11.2.0 → 3.12.0.0). Canviar-la només aquí.
+CLIENT_VERSION = "3.12.0.0"
+BUSINESS_BASE = f"https://api-360.opisto.com/{CLIENT_VERSION}/api"
 _TIMEOUT = 60.0
 
 # API REST opisto.pro — diferente de la WCF/XML de arriba.
