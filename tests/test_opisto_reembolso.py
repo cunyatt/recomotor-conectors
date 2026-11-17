@@ -189,3 +189,23 @@ def test_abono_sin_linea_se_para_y_lo_dice():
         rb.reembolsar_pieza_faltante(op, None, 1000, 6245)
     assert "Reembolso MangoPay 454.17 €" in e.value.hecho
     assert "AddReglement" not in op.ops
+
+
+def test_importe_cobrado_para_la_confirmacion():
+    assert rb.importe_cobrado(_xml(_commande(pagado="99.90"))) == 99.90
+
+
+def test_error_tras_crear_el_abono_nunca_dice_no_hecho(monkeypatch):
+    op = _OpistoFalso()
+    original = op.llamar
+
+    def abono_sin_id(cli, oper, cuerpo):
+        if oper == "AddCommande":
+            op.ops.append(oper)
+            return f'<Commande {NS} {Z}><Id {NSM}>no-es-un-numero</Id></Commande>'
+        return original(cli, oper, cuerpo)
+
+    op.llamar = abono_sin_id
+    with pytest.raises(rb.ReembolsoIncompletoError):
+        rb.reembolsar_pieza_faltante(op, None, 1000, 6245)
+    assert "MangoPayDebitRemboursementClient" not in op.ops

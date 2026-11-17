@@ -297,6 +297,16 @@ def _reglements(commande: ET.Element) -> list[ET.Element]:
             if oc._local(r.tag) == "CommandeReglement" and r.get(_NIL) != "true" and len(r)]
 
 
+def importe_cobrado(commande: ET.Element) -> float | None:
+    """Lo que se le cobró al cliente (el reglement NonRegle pendiente), para
+    enseñarlo al confirmar. None si no hay exactamente uno."""
+    o_ = aplanar_documento(commande)
+    pendientes = [r for r in _reglements(o_) if oc._texto(oc._hijo(r, "TypeReglement")) == "NonRegle"]
+    if len(pendientes) != 1:
+        return None
+    return _num(oc._texto(oc._hijo(pendientes[0], "Paye")))
+
+
 def preparar_reembolso(commande_original: ET.Element, casse_id: int) -> PlanReembolso:
     """Comprueba que es el caso verificado y calcula el abono. No escribe nada.
 
@@ -518,7 +528,22 @@ def reembolsar_pieza_faltante(sesion: oc.SesionOpisto, cli: httpx.Client, order_
     hijos_abono = commande_abono_vacio(plan, frais_contre_remb=frais, taux_tva=tva,
                                        fecha_creacion=fecha_abono)
 
+    # Lo que podría fallar después de escribir, se comprueba antes (usuario del cobro).
+    commande_reglement(plan, commande_id=order_id, paye=plan.importe, numero_cheque="", fecha="")
+
     hecho: list[str] = []
+    try:
+        return _escribir_reembolso(sesion, cli, plan, casse, hijos_abono, fecha_abono, hecho, log)
+    except ReembolsoIncompletoError:
+        raise
+    except Exception as e:  # noqa: BLE001 — ya se escribió algo: nunca decir «no hecho»
+        raise ReembolsoIncompletoError(str(e), list(hecho)) from e
+
+
+def _escribir_reembolso(sesion, cli, plan: PlanReembolso, casse: ET.Element,
+                        hijos_abono: list[ET.Element], fecha_abono: str, hecho: list[str],
+                        log) -> dict:
+    order_id, casse_id = plan.order_id, plan.casse_id
 
     def paso(nombre: str, fn):
         try:
