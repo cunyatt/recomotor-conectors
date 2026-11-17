@@ -144,3 +144,76 @@ def test_listar_pedidos_pendientes_combina_preparado_i_enviado_sense_duplicar():
     body_enviado = transport.peticions[1].content.decode()
     assert ">2</EtatPreparation>" in body_preparado and "<Statut xmlns" not in body_preparado
     assert ">3</EtatPreparation>" in body_enviado and ">3</Statut>" in body_enviado
+
+
+# --- API 3.12: FraisContreRemboursement ve de GetCasseForLoggedUser ----------
+#
+# Captura mitmproxy real 17/11/2026: el Casse de cada peça és el mínim (9
+# camps) i ja no porta FraisContreRemboursement; Opisto Connect envia igualment
+# FraisContreRemb (17) i el treu de GetCasseForLoggedUser.
+
+_NS = "http://schemas.datacontract.org/2004/07/Opisto.Shared.Models.Specific"
+_CASSE_LOGGED = (
+    f'<Casse z:Id="1" z:Type="Opisto.Shared.Models.Specific.Casse" xmlns="{_NS}" '
+    'xmlns:i="http://www.w3.org/2001/XMLSchema-instance" '
+    'xmlns:z="http://schemas.microsoft.com/2003/10/Serialization/">'
+    '<Fax z:Ref="4" i:nil="true"/><FraisContreRemboursement>17</FraisContreRemboursement>'
+    '<HasFiscalYearConclude>true</HasFiscalYearConclude></Casse>'
+)
+
+
+def _commande_312(statut_livraison: str = "ToPrepare") -> "oc.ET.Element":
+    """Commande sintètic amb la forma 3.12: Casse de la peça sense el camp."""
+    xml = (
+        f'<Commande xmlns="{_NS}" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" '
+        'xmlns:z="http://schemas.microsoft.com/2003/10/Serialization/">'
+        '<Id xmlns="http://schemas.datacontract.org/2004/07/Opisto.Shared.Models">1</Id>'
+        '<Expeditions><items><_items z:Size="0"/><_size>0</_size><_version>0</_version>'
+        '</items></Expeditions>'
+        '<LstFichiers><items><_items z:Size="0"/><_size>0</_size><_version>0</_version>'
+        '</items></LstFichiers>'
+        '<LstPiece><items><_items z:Size="1"><Piece><Casse><ClientId>1</ClientId></Casse>'
+        '</Piece></_items></items></LstPiece>'
+        '<Statut>Commande</Statut>'
+        f'<StatutLivraison>{statut_livraison}</StatutLivraison></Commande>'
+    )
+    return oc.ET.fromstring(xml)
+
+
+def test_get_frais_contre_remboursement_llegeix_la_casse():
+    cli, transport = _cli_mock([_resp_xml(_CASSE_LOGGED)])
+    sesion = _sesion_amb_token_cachat()
+    with patch.object(oc, "_cargar_sesion", return_value="faketoken"), \
+         patch.object(oc, "_guardar_sesion"):
+        assert oc.get_frais_contre_remboursement(sesion, cli) == "17"
+    body = transport.peticions[0].content.decode()
+    assert transport.peticions[0].url.path.endswith("/Operation/GetCasseForLoggedUser")
+    assert 'z:Size="0"' in body
+    assert '<OperationName z:Id="3">GetCasseForLoggedUser</OperationName>' in body
+
+
+def test_preparado_312_sense_frais_a_la_peca_falla_sense_valor():
+    with pytest.raises(oc.AlterCommandeInseguroError):
+        oc.mutar_commande_estado_preparacion(_commande_312(), oc.ESTADO_PREPARADO)
+
+
+def test_preparado_312_amb_frais_de_la_casse():
+    mutat = oc.mutar_commande_estado_preparacion(
+        _commande_312(), oc.ESTADO_PREPARADO, frais_contre_remb="17")
+    assert oc._texto(oc._hijo(mutat, "FraisContreRemb")) == "17"
+    assert oc.statut_livraison(mutat) == oc.ESTADO_PREPARADO
+    assert oc._texto(oc._hijo(mutat, "MailPret")) == "true"
+
+
+def test_factura_312_amb_frais_de_la_casse():
+    mutat = oc.mutar_commande_para_factura(
+        _commande_312(), duplicate_invoice_id="D1", frais_contre_remb="17")
+    assert oc._texto(oc._hijo(mutat, "FraisContreRemb")) == "17"
+    assert oc._texto(oc._hijo(mutat, "Statut")) == "CommandeTraitee"
+
+
+def test_el_frais_de_la_peca_311_mana_sobre_el_de_la_casse():
+    root = _commande_312()
+    casse = next(e for e in root.iter() if oc._local(e.tag) == "Casse")
+    oc.ET.SubElement(casse, oc._clark("FraisContreRemboursement")).text = "12"
+    assert oc._valor_frais_contre_remb(root, "17") == "12"

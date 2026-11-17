@@ -127,8 +127,9 @@ from recomotor_conectors.credencials import leer_cred, origen_cred
 AUTH_BASE = "https://api-auth.opisto.com"
 LOGIN_URL = f"{AUTH_BASE}/api/authenticate/login"
 # Opisto puja la versió de l'API sense avís: la vella respon 503 (17/11/2026,
-# 3.11.2.0 → 3.12.0.0). Canviar-la només aquí.
-CLIENT_VERSION = "3.12.0.0"
+# 3.11.2.0 → 3.12.0.x). Canviar-la només aquí. 3.12.0.2 = la que fa servir
+# Opisto Connect (captura mitmproxy 17/11/2026).
+CLIENT_VERSION = "3.12.0.2"
 BUSINESS_BASE = f"https://api-360.opisto.com/{CLIENT_VERSION}/api"
 _TIMEOUT = 60.0
 
@@ -714,7 +715,19 @@ def _insertar_en_orden_alfabetico(padre: ET.Element, nuevo: ET.Element) -> None:
     padre.append(nuevo)
 
 
-def _valor_frais_contre_remb(root: ET.Element) -> str:
+def get_frais_contre_remboursement(sesion: SesionOpisto, cli: httpx.Client) -> str:
+    """``Casse.FraisContreRemboursement`` de la configuración de la sucursal.
+
+    Desde la API 3.12 (17/11/2026) el ``Casse`` de cada pieza del Commande es
+    el mínimo (9 campos) y ya no lo trae. Opisto Connect lo sigue mandando en
+    ``FraisContreRemb`` (17) en Preparado/Cancelado/factura/enviado: sale de
+    ``GetCasseForLoggedUser`` (sin argumentos, captura mitmproxy real)."""
+    cuerpo = _xml_envoltorio("GetCasseForLoggedUser", "", operation_id=3, argument_count=0)
+    raiz = ET.fromstring(sesion.llamar(cli, "GetCasseForLoggedUser", cuerpo))
+    return _texto(_hijo(raiz, "FraisContreRemboursement"))
+
+
+def _valor_frais_contre_remb(root: ET.Element, por_defecto: str = "") -> str:
     """``FraisContreRemb`` del ``AlterCommande`` se copia de
     ``Casse.FraisContreRemboursement`` — pero el ``Casse`` de nivel
     SUPERIOR de ``Commande`` (``_hijo(root, "Casse")``) NUNCA lo trae:
@@ -731,7 +744,7 @@ def _valor_frais_contre_remb(root: ET.Element) -> str:
     items_wrap = _hijo(lst_piece, "items") if lst_piece is not None else None
     items_el = _hijo(items_wrap, "_items") if items_wrap is not None else None
     if items_el is None:
-        return ""
+        return por_defecto
     for pieza in items_el:
         if _local(pieza.tag) != "Piece":
             continue
@@ -740,11 +753,13 @@ def _valor_frais_contre_remb(root: ET.Element) -> str:
         valor = _texto(_hijo(_hijo(pieza, "Casse"), "FraisContreRemboursement"))
         if valor:
             return valor
-    return ""
+    # API 3.12: ya no viene en la pieza → el de get_frais_contre_remboursement.
+    return por_defecto
 
 
 def mutar_commande_para_factura(commande_root: ET.Element, *, duplicate_invoice_id: str,
-                                nombre_archivo_generico: str = "Factura.pdf") -> ET.Element:
+                                nombre_archivo_generico: str = "Factura.pdf",
+                                frais_contre_remb: str = "") -> ET.Element:
     """Aplica los 4 cambios confirmados (ver docstring del módulo) sobre
     una COPIA del Commande recibido — nunca muta el original, por si el
     llamador lo quiere conservar para comparar/depurar.
@@ -754,7 +769,7 @@ def mutar_commande_para_factura(commande_root: ET.Element, *, duplicate_invoice_
     Commande a medio construir sobre un pedido real."""
     root = copy.deepcopy(commande_root)
 
-    valor_frais_cr = _valor_frais_contre_remb(root)
+    valor_frais_cr = _valor_frais_contre_remb(root, frais_contre_remb)
     if not valor_frais_cr:
         raise AlterCommandeInseguroError(
             "No se encontró Casse.FraisContreRemboursement en ninguna pieza del "
@@ -982,7 +997,8 @@ def _anadir_expedicion_vacia(root: ET.Element) -> None:
             version_el.text = "1"
 
 
-def mutar_commande_estado_preparacion(commande_root: ET.Element, nuevo: str) -> ET.Element:
+def mutar_commande_estado_preparacion(commande_root: ET.Element, nuevo: str, *,
+                                      frais_contre_remb: str = "") -> ET.Element:
     """Copia del Commande con el cambio de la captura real (ver arriba).
     Solo desde ToPrepare: si el pedido ya cambió, PedidoNoParaPrepararError."""
     if nuevo not in (ESTADO_PREPARADO, ESTADO_CANCELADO):
@@ -993,7 +1009,7 @@ def mutar_commande_estado_preparacion(commande_root: ET.Element, nuevo: str) -> 
         raise PedidoNoParaPrepararError(
             f"El pedido tiene StatutLivraison={actual!r}, no «Para preparar»: no se toca.")
     if _hijo(root, "FraisContreRemb") is None:
-        valor = _valor_frais_contre_remb(root)
+        valor = _valor_frais_contre_remb(root, frais_contre_remb)
         if not valor:
             raise AlterCommandeInseguroError(
                 "No se encontró Casse.FraisContreRemboursement en ninguna pieza del pedido.")
