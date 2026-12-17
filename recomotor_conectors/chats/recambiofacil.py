@@ -72,7 +72,7 @@ _CHAT_URL = f"{WEB}/login/action/actionChat"
 def make_client(timeout: float = _TIMEOUT):
     try:
         from curl_cffi.requests import Session
-        sess = Session(impersonate="chrome", timeout=timeout)
+        sess = Session(impersonate="chrome154", timeout=timeout)
         sess.headers.update({"Accept-Language": "es-ES,es;q=0.9"})
         return sess
     except ImportError:

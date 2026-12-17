@@ -151,7 +151,7 @@ def make_client(timeout: float = _TIMEOUT):
     Fallback a httpx.Client si curl-cffi no està disponible."""
     try:
         from curl_cffi.requests import Session
-        sess = Session(impersonate="chrome", timeout=timeout)
+        sess = Session(impersonate="chrome154", timeout=timeout)
         sess.headers.update({"Accept-Language": "fr-FR,fr;q=0.9,es;q=0.8,en;q=0.7"})
         return sess
     except ImportError:
