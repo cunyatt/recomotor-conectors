@@ -154,6 +154,64 @@ class TestLogin:
             sesion._login(mock_cli)
 
 
+# --- Tests: warmup Cloudflare amb solver ------------------------------------
+
+class TestWarmupCfSolver:
+    def test_solver_cridat_si_403(self):
+        """Si el warmup GET rep 403, crida el solver i injecta cookies."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        mock_cli = MagicMock()
+        r403 = MagicMock()
+        r403.status_code = 403
+        mock_cli.get.return_value = r403
+
+        called = []
+        def fake_solver(url):
+            called.append(url)
+            return {"cf_clearance": "abc123", "__cf_bm": "xyz"}
+
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(fake_solver)
+            sesion._warmup_cloudflare(mock_cli)
+            assert called == [ec.BASE]
+            assert mock_cli.cookies.set.call_count == 2
+        finally:
+            ec.set_cf_solver(old)
+
+    def test_solver_no_cridat_si_200(self):
+        """Si el warmup GET rep 200, NO crida el solver."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        mock_cli = MagicMock()
+        r200 = MagicMock()
+        r200.status_code = 200
+        mock_cli.get.return_value = r200
+
+        called = []
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(lambda url: called.append(url) or {})
+            sesion._warmup_cloudflare(mock_cli)
+            assert called == []
+        finally:
+            ec.set_cf_solver(old)
+
+    def test_solver_no_cridat_si_cap_solver(self):
+        """Sense solver registrat, 403 s'ignora sense error."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        mock_cli = MagicMock()
+        r403 = MagicMock()
+        r403.status_code = 403
+        mock_cli.get.return_value = r403
+
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(None)
+            sesion._warmup_cloudflare(mock_cli)
+        finally:
+            ec.set_cf_solver(old)
+
+
 # --- Tests: gestió de sessió ------------------------------------------------
 
 class TestSessioCache:
