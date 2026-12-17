@@ -179,6 +179,28 @@ class TestWarmupCfSolver:
         finally:
             ec.set_cf_solver(old)
 
+    def test_solver_ua_fixat_al_client(self):
+        """Si el solver retorna __cf_ua__, s'usa com a User-Agent."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        mock_cli = MagicMock()
+        mock_cli.headers = {}
+        r403 = MagicMock()
+        r403.status_code = 403
+        mock_cli.get.return_value = r403
+
+        solver_ua = "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/120.0"
+        def fake_solver(url):
+            return {"cf_clearance": "abc", "__cf_ua__": solver_ua}
+
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(fake_solver)
+            sesion._warmup_cloudflare(mock_cli)
+            assert mock_cli.headers["User-Agent"] == solver_ua
+            assert mock_cli.cookies.set.call_count == 1  # only cf_clearance, not __cf_ua__
+        finally:
+            ec.set_cf_solver(old)
+
     def test_solver_no_cridat_si_200(self):
         """Si el warmup GET rep 200, NO crida el solver."""
         sesion = object.__new__(ec.SesionEcooparts)

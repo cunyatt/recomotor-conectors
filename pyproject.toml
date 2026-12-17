@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recomotor-conectors"
-version = "0.2.5"
+version = "0.2.6"
 description = "Connectors de xat i de sessió dels marketplaces de Recomotor, compartits per VOTools i la safata de xats"
 requires-python = ">=3.10"
 dependencies = [

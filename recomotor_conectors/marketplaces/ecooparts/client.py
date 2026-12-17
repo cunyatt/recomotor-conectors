@@ -236,6 +236,8 @@ class SesionEcooparts:
         1. Prova curl-cffi amb impersonate (TLS fingerprint).
         2. Si rep 403/503 (JS challenge), crida ``_cf_solver`` (QtWebEngine)
            per obtenir ``cf_clearance`` i els injecta al jar de la sessió.
+        3. Si el solver retorna ``__cf_ua__``, s'usa com a User-Agent perquè
+           Cloudflare lliga ``cf_clearance`` al UA que va resoldre el challenge.
         """
         if getattr(self, "_cf_warmed", False):
             return
@@ -243,15 +245,26 @@ class SesionEcooparts:
             r = cli.get(BASE, headers=_HEADERS_EXTRA, allow_redirects=True,
                         timeout=_TIMEOUT)
             if r.status_code in (403, 503) and _cf_solver is not None:
+                print(f"[ecooparts] CF challenge (HTTP {r.status_code}), "
+                      "invocant solver…", file=sys.stderr)
                 cookies = _cf_solver(BASE)
                 if cookies:
+                    ua = cookies.pop("__cf_ua__", "")
+                    if ua:
+                        cli.headers["User-Agent"] = ua
                     for name, value in cookies.items():
                         try:
                             cli.cookies.set(name, value, domain="ecooparts.com")
                         except Exception:  # noqa: BLE001
                             pass
-        except Exception:  # noqa: BLE001
-            pass
+                    print(f"[ecooparts] {len(cookies)} cookies injectats, "
+                          f"cf_clearance={'cf_clearance' in cookies}, "
+                          f"ua_fixat={bool(ua)}", file=sys.stderr)
+                else:
+                    print("[ecooparts] solver no ha retornat cookies",
+                          file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ecooparts] warmup error: {exc}", file=sys.stderr)
         self._cf_warmed = True
 
     def _cargar_cache(self) -> str:
