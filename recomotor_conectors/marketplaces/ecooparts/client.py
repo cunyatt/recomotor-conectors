@@ -67,6 +67,20 @@ _HEADERS_EXTRA: dict[str, str] = {
 # Compat: codi extern que referenciï _HEADERS_BASE
 _HEADERS_BASE = _HEADERS_EXTRA
 
+# Callback opcional per resoldre challenges de Cloudflare que requereixen JS.
+# VOTools registra un solver basat en QtWebEngine a l'inici de l'app.
+_cf_solver = None
+
+
+def set_cf_solver(solver) -> None:
+    """Registra un callback que resol challenges de Cloudflare amb JS.
+
+    ``solver(url) -> dict[str, str]`` es crida quan un warmup GET rep 403/503.
+    Ha de retornar ``{nom_cookie: valor}`` pel domini. ``None`` desregistra.
+    """
+    global _cf_solver
+    _cf_solver = solver
+
 # URLs de seguiment per transportista_id de VO (confirmades reals 17/09/2026).
 # id=22 DHL Parcel, id=39 DHL Express (URL diferent), id=28 DB Schenker (ara DSV).
 # La URL de DHL Express conté un fragment (#/results?id=) que NO s'ha d'escapat.
@@ -218,13 +232,24 @@ class SesionEcooparts:
 
     def _warmup_cloudflare(self, cli) -> None:
         """GET a la pàgina principal per resoldre el challenge de Cloudflare.
-        curl-cffi amb impersonate gestiona el challenge automàticament i guarda
-        el cookie cf_clearance al jar de la sessió."""
+
+        1. Prova curl-cffi amb impersonate (TLS fingerprint).
+        2. Si rep 403/503 (JS challenge), crida ``_cf_solver`` (QtWebEngine)
+           per obtenir ``cf_clearance`` i els injecta al jar de la sessió.
+        """
         if getattr(self, "_cf_warmed", False):
             return
         try:
-            cli.get(BASE, headers=_HEADERS_EXTRA, allow_redirects=True,
-                    timeout=_TIMEOUT)
+            r = cli.get(BASE, headers=_HEADERS_EXTRA, allow_redirects=True,
+                        timeout=_TIMEOUT)
+            if r.status_code in (403, 503) and _cf_solver is not None:
+                cookies = _cf_solver(BASE)
+                if cookies:
+                    for name, value in cookies.items():
+                        try:
+                            cli.cookies.set(name, value, domain="ecooparts.com")
+                        except Exception:  # noqa: BLE001
+                            pass
         except Exception:  # noqa: BLE001
             pass
         self._cf_warmed = True
