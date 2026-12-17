@@ -140,7 +140,7 @@ def make_client(timeout: float = 30.0):
     """
     try:
         from curl_cffi.requests import Session
-        sess = Session(impersonate="chrome", timeout=timeout)
+        sess = Session(impersonate="chrome154", timeout=timeout)
         sess.headers.update({"Accept-Language": "es-ES,es;q=0.9"})
         return sess
     except ImportError:
