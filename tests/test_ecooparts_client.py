@@ -98,8 +98,8 @@ class TestLogin:
         resultat = sesion._login(mock_cli)
         assert resultat == "sessid_final"
         mock_cli.post.assert_called_once()
-        # _init_grid fa un GET a ?pag=ped — comprova que s'ha cridat
-        mock_cli.get.assert_called_once()
+        # warmup Cloudflare (GET /) + _init_grid (GET ?pag=ped)
+        assert mock_cli.get.call_count == 2
 
     def test_login_url_encoda_usuari_i_contrasenya_amb_caracters_especials(self):
         """Una contrasenya amb &, +, %, #, = o espais no pot arribar crua al cos

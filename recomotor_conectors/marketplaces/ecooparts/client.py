@@ -56,15 +56,16 @@ _ADD_DEV_URL = f"{BASE}/ajax/aj_add_producto_devolucion.php"
 _UPDATE_PEDIDO_URL = f"{BASE}/functions/updatePedido.php"
 _TIMEOUT = 30.0
 
-# Headers comuns que imiten un navegador — necessaris perquè el servidor
-# bloqueja (403) peticions sense User-Agent reconeixible.
-_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-       "AppleWebKit/537.36 (KHTML, like Gecko) "
-       "Chrome/128.0.0.0 Safari/537.36")
-_HEADERS_BASE: dict[str, str] = {
-    "User-Agent": _UA,
+# Headers comuns. Amb curl-cffi (impersonate) el User-Agent el posa la
+# biblioteca automàticament; amb httpx fallback s'afegeix _UA_FALLBACK.
+_UA_FALLBACK = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36")
+_HEADERS_EXTRA: dict[str, str] = {
     "Accept-Language": "ca,es;q=0.9,en;q=0.8",
 }
+# Compat: codi extern que referenciï _HEADERS_BASE
+_HEADERS_BASE = _HEADERS_EXTRA
 
 # URLs de seguiment per transportista_id de VO (confirmades reals 17/09/2026).
 # id=22 DHL Parcel, id=39 DHL Express (URL diferent), id=28 DB Schenker (ara DSV).
@@ -140,11 +141,13 @@ def make_client(timeout: float = 30.0):
     """
     try:
         from curl_cffi.requests import Session
-        sess = Session(impersonate="chrome154", timeout=timeout)
+        sess = Session(impersonate="chrome136", timeout=timeout)
         sess.headers.update({"Accept-Language": "es-ES,es;q=0.9"})
         return sess
     except ImportError:
-        return httpx.Client(timeout=timeout)
+        return httpx.Client(
+            timeout=timeout,
+            headers={"User-Agent": _UA_FALLBACK, **_HEADERS_EXTRA})
 
 
 def _leer_json(p: Path) -> dict:
@@ -210,7 +213,21 @@ class SesionEcooparts:
         self._phpsessid: str = phpsessid_forcat
         self._validated: bool = False
         self._grid_initialized: bool = False
+        self._cf_warmed: bool = False
         self._idvend_cache: dict[str, str] = {}
+
+    def _warmup_cloudflare(self, cli) -> None:
+        """GET a la pàgina principal per resoldre el challenge de Cloudflare.
+        curl-cffi amb impersonate gestiona el challenge automàticament i guarda
+        el cookie cf_clearance al jar de la sessió."""
+        if getattr(self, "_cf_warmed", False):
+            return
+        try:
+            cli.get(BASE, headers=_HEADERS_EXTRA, allow_redirects=True,
+                    timeout=_TIMEOUT)
+        except Exception:  # noqa: BLE001
+            pass
+        self._cf_warmed = True
 
     def _cargar_cache(self) -> str:
         return str(_leer_json(_session_path()).get("phpsessid") or "").strip()
@@ -255,6 +272,7 @@ class SesionEcooparts:
         """data.php JSON = sessió vàlida amb grid init. Qualsevol altra cosa = reinici."""
         if not self._phpsessid:
             return False
+        self._warmup_cloudflare(cli)
         try:
             r = cli.get(
                 _DATA_URL,
@@ -275,10 +293,11 @@ class SesionEcooparts:
     def _login(self, cli) -> str:
         """Fa login a Ecooparts i retorna el PHPSESSID de la nova sessió.
 
-        curl-cffi amb impersonate="chrome" bypassa el challenge de Cloudflare.
-        No cal fer GET previ: el POST directe és suficient i la sessió curl-cffi
-        gestiona les cookies automàticament.
+        curl-cffi amb impersonate gestiona el TLS fingerprint. Primer es fa un
+        GET a la pàgina principal per resoldre el challenge de Cloudflare i
+        obtenir el cookie cf_clearance abans del POST de login.
         """
+        self._warmup_cloudflare(cli)
         try:
             r1 = cli.post(
                 _LOGIN_POST_URL,
