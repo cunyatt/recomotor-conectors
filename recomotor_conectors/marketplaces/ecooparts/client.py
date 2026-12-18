@@ -149,10 +149,19 @@ def _session_path() -> Path:
 
 
 def make_client(timeout: float = 30.0):
-    """Client HTTP que impersona Chrome per bypassar Cloudflare (curl-cffi).
-    Fallback a httpx.Client si curl-cffi no està disponible.
-    Usar com a context manager: `with ec.make_client() as cli:`
+    """Client HTTP per Ecooparts amb bypass de Cloudflare.
+
+    Quan hi ha un solver registrat (QtWebEngine), usa httpx sense
+    fingerprinting TLS: el solver obté cf_clearance i el UA corresponent,
+    i httpx els envia sense que Cloudflare detecti discrepàncies de TLS.
+
+    Sense solver, intenta curl-cffi (impersonate) o httpx pur com a fallback.
+    Usar com a context manager: ``with ec.make_client() as cli:``
     """
+    if _cf_solver is not None:
+        return httpx.Client(
+            timeout=timeout,
+            headers={"User-Agent": _UA_FALLBACK, **_HEADERS_EXTRA})
     try:
         from curl_cffi.requests import Session
         sess = Session(impersonate="chrome136", timeout=timeout)
@@ -233,11 +242,10 @@ class SesionEcooparts:
     def _warmup_cloudflare(self, cli) -> None:
         """GET a la pàgina principal per resoldre el challenge de Cloudflare.
 
-        1. Prova curl-cffi amb impersonate (TLS fingerprint).
-        2. Si rep 403/503 (JS challenge), crida ``_cf_solver`` (QtWebEngine)
-           per obtenir ``cf_clearance`` i els injecta al jar de la sessió.
-        3. Si el solver retorna ``__cf_ua__``, s'usa com a User-Agent perquè
-           Cloudflare lliga ``cf_clearance`` al UA que va resoldre el challenge.
+        Amb solver registrat (VOTools), el client és httpx (sense TLS
+        fingerprinting). Si rep 403/503, crida el solver QtWebEngine per
+        obtenir ``cf_clearance`` + UA, els injecta al client httpx, i
+        reintenta el GET per verificar que funcionen.
         """
         if getattr(self, "_cf_warmed", False):
             return
@@ -252,14 +260,22 @@ class SesionEcooparts:
                     ua = cookies.pop("__cf_ua__", "")
                     if ua:
                         cli.headers["User-Agent"] = ua
+                        print(f"[ecooparts] UA fixat: {ua[:60]}…",
+                              file=sys.stderr)
+                    has_cf = "cf_clearance" in cookies
                     for name, value in cookies.items():
                         try:
                             cli.cookies.set(name, value, domain="ecooparts.com")
                         except Exception:  # noqa: BLE001
                             pass
                     print(f"[ecooparts] {len(cookies)} cookies injectats, "
-                          f"cf_clearance={'cf_clearance' in cookies}, "
-                          f"ua_fixat={bool(ua)}", file=sys.stderr)
+                          f"cf_clearance={has_cf}",
+                          file=sys.stderr)
+                    if has_cf:
+                        r2 = cli.get(BASE, headers=_HEADERS_EXTRA,
+                                     allow_redirects=True, timeout=_TIMEOUT)
+                        print(f"[ecooparts] retry post-solver: HTTP {r2.status_code}",
+                              file=sys.stderr)
                 else:
                     print("[ecooparts] solver no ha retornat cookies",
                           file=sys.stderr)
