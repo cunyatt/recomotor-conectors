@@ -264,7 +264,7 @@ class SesionEcooparts:
                     has_cf = "cf_clearance" in cookies
                     for name, value in cookies.items():
                         try:
-                            cli.cookies.set(name, value, domain="ecooparts.com")
+                            cli.cookies.set(name, value)
                         except Exception:  # noqa: BLE001
                             pass
                     print(f"[ecooparts] {len(cookies)} cookies injectats, "
@@ -299,7 +299,7 @@ class SesionEcooparts:
         if not self._phpsessid:
             return
         try:
-            cli.cookies.set("PHPSESSID", self._phpsessid, domain="ecooparts.com")
+            cli.cookies.set("PHPSESSID", self._phpsessid)
         except Exception:  # noqa: BLE001
             pass
 
@@ -342,29 +342,39 @@ class SesionEcooparts:
         except Exception:  # noqa: BLE001
             return False
 
+    def _do_login_post(self, cli):
+        """POST de login. Retorna la resposta HTTP."""
+        return cli.post(
+            _LOGIN_POST_URL,
+            data=(f"usuario={quote(self._username, safe='')}"
+                  f"&contrasena={quote(self._password, safe='')}&"),
+            headers={
+                **_HEADERS_BASE,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Referer": f"{BASE}/backoffice/",
+                "Origin": BASE,
+                "x-requested-with": "XMLHttpRequest",
+            },
+            timeout=_TIMEOUT)
+
     def _login(self, cli) -> str:
         """Fa login a Ecooparts i retorna el PHPSESSID de la nova sessió.
 
         curl-cffi amb impersonate gestiona el TLS fingerprint. Primer es fa un
         GET a la pàgina principal per resoldre el challenge de Cloudflare i
         obtenir el cookie cf_clearance abans del POST de login.
+
+        Si el POST rep 403 (Cloudflare), reinvoca el solver una vegada i reintenta.
         """
         self._warmup_cloudflare(cli)
         try:
-            r1 = cli.post(
-                _LOGIN_POST_URL,
-                # URL-encode: una contrasenya amb &, +, %, #, = o espais
-                # arribaria alterada al servidor si es concatenés en cru.
-                data=(f"usuario={quote(self._username, safe='')}"
-                      f"&contrasena={quote(self._password, safe='')}&"),
-                headers={
-                    **_HEADERS_BASE,
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Referer": f"{BASE}/backoffice/",
-                    "Origin": BASE,
-                    "x-requested-with": "XMLHttpRequest",
-                },
-                timeout=_TIMEOUT)
+            r1 = self._do_login_post(cli)
+            if r1.status_code == 403 and _cf_solver is not None:
+                print("[ecooparts] login POST 403, reinvocant solver…",
+                      file=sys.stderr)
+                self._cf_warmed = False
+                self._warmup_cloudflare(cli)
+                r1 = self._do_login_post(cli)
             r1.raise_for_status()
         except _HTTP_ERRORS as e:
             raise EcoopartsLoginError(
