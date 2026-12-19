@@ -138,43 +138,61 @@ class TestLogin:
         with pytest.raises(ec.EcoopartsLoginError, match="PHPSESSID"):
             sesion._login(mock_cli)
 
-    def test_login_retry_on_403_with_solver(self):
-        """Si el POST de login rep 403 i hi ha solver, reinvoca i reintenta."""
+    def test_login_via_solver(self):
+        """Amb solver que suporta login, fa login via QtWebEngine."""
         sesion = object.__new__(ec.SesionEcooparts)
         sesion._username = "u"
         sesion._password = "p"
         sesion._grid_initialized = False
 
-        r403_post = MagicMock()
-        r403_post.status_code = 403
-
-        r_ok = _mock_resp_login("sessid_retry", text="&usuario=TEST")
-
-        # GET responses: warmup1 returns 200 (no solver), warmup2 returns
-        # 403 (solver triggered), solver retry returns 200, then _init_grid GET
-        r200_get = MagicMock(); r200_get.status_code = 200
-        r403_get = MagicMock(); r403_get.status_code = 403
-        r200_get2 = MagicMock(); r200_get2.status_code = 200
-        r200_grid = MagicMock(); r200_grid.status_code = 200
-
         mock_cli = MagicMock()
         mock_cli.headers = {}
-        mock_cli.get.side_effect = [r200_get, r403_get, r200_get2, r200_grid]
-        mock_cli.post.side_effect = [r403_post, r_ok]
-        mock_cli.cookies.get = lambda k, d="": "sessid_retry" if k == "PHPSESSID" else d
 
         solver_calls = []
-        def fake_solver(url):
-            solver_calls.append(url)
+        def fake_solver(url, **kwargs):
+            solver_calls.append((url, kwargs))
+            return {
+                "cf_clearance": "abc",
+                "PHPSESSID": "sessid_solver",
+                "__cf_ua__": "SolverUA/1.0",
+                "__cf_login_ok__": "1",
+                "__cf_login_text__": "&usuario=TEST",
+            }
+
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(fake_solver)
+            resultat = sesion._login(mock_cli)
+            assert resultat == "sessid_solver"
+            assert len(solver_calls) == 1
+            assert solver_calls[0][1].get("login") == ("u", "p")
+            assert mock_cli.headers["User-Agent"] == "SolverUA/1.0"
+            mock_cli.post.assert_not_called()
+        finally:
+            ec.set_cf_solver(old)
+
+    def test_login_solver_fallback_to_post(self):
+        """Si el solver no retorna login, fa el POST directament."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        sesion._username = "u"
+        sesion._password = "p"
+        sesion._grid_initialized = False
+
+        r_ok = _mock_resp_login("sessid_post", text="&usuario=TEST")
+        mock_cli = MagicMock()
+        mock_cli.headers = {}
+        mock_cli.post.return_value = r_ok
+        mock_cli.cookies.get = lambda k, d="": "sessid_post" if k == "PHPSESSID" else d
+
+        def fake_solver(url, **kwargs):
             return {"cf_clearance": "abc"}
 
         old = ec._cf_solver
         try:
             ec.set_cf_solver(fake_solver)
             resultat = sesion._login(mock_cli)
-            assert resultat == "sessid_retry"
-            assert mock_cli.post.call_count == 2
-            assert len(solver_calls) == 1
+            assert resultat == "sessid_post"
+            mock_cli.post.assert_called_once()
         finally:
             ec.set_cf_solver(old)
 
@@ -197,13 +215,13 @@ class TestLogin:
 # --- Tests: warmup Cloudflare amb solver ------------------------------------
 
 class TestMakeClient:
-    def test_make_client_httpx_amb_solver(self):
-        """Amb solver registrat, make_client retorna httpx (sense TLS fingerprinting)."""
+    def test_make_client_curl_cffi_amb_solver(self):
+        """Amb solver registrat, make_client retorna curl_cffi (TLS fingerprint browser)."""
         old = ec._cf_solver
         try:
-            ec.set_cf_solver(lambda url: {})
+            ec.set_cf_solver(lambda url, **kw: {})
             cli = ec.make_client()
-            assert isinstance(cli, httpx.Client)
+            assert type(cli).__module__.startswith("curl_cffi")
             cli.close()
         finally:
             ec.set_cf_solver(old)

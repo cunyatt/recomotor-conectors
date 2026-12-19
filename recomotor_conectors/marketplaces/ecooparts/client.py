@@ -75,8 +75,10 @@ _cf_solver = None
 def set_cf_solver(solver) -> None:
     """Registra un callback que resol challenges de Cloudflare amb JS.
 
-    ``solver(url) -> dict[str, str]`` es crida quan un warmup GET rep 403/503.
-    Ha de retornar ``{nom_cookie: valor}`` pel domini. ``None`` desregistra.
+    ``solver(url, **kwargs) -> dict[str, str]`` es crida quan cal bypass CF.
+    Amb ``login=(user, pwd)``, ha de fer el login via XHR des de dins el
+    browser engine (mateix TLS fingerprint) i retornar ``__cf_login_ok__``
+    i ``PHPSESSID`` al dict. ``None`` desregistra.
     """
     global _cf_solver
     _cf_solver = solver
@@ -151,17 +153,14 @@ def _session_path() -> Path:
 def make_client(timeout: float = 30.0):
     """Client HTTP per Ecooparts amb bypass de Cloudflare.
 
-    Quan hi ha un solver registrat (QtWebEngine), usa httpx sense
-    fingerprinting TLS: el solver obté cf_clearance i el UA corresponent,
-    i httpx els envia sense que Cloudflare detecti discrepàncies de TLS.
+    Usa curl-cffi (impersonate Chrome) per tenir un TLS fingerprint
+    de navegador real. Amb solver registrat (VOTools), el login es fa
+    directament via QtWebEngine (XHR) per evitar que Cloudflare bloquegi
+    el POST des d'un client HTTP de Python.
 
-    Sense solver, intenta curl-cffi (impersonate) o httpx pur com a fallback.
+    Fallback a httpx si curl-cffi no és disponible.
     Usar com a context manager: ``with ec.make_client() as cli:``
     """
-    if _cf_solver is not None:
-        return httpx.Client(
-            timeout=timeout, follow_redirects=True,
-            headers={"User-Agent": _UA_FALLBACK, **_HEADERS_EXTRA})
     try:
         from curl_cffi.requests import Session
         sess = Session(impersonate="chrome136", timeout=timeout)
@@ -360,21 +359,22 @@ class SesionEcooparts:
     def _login(self, cli) -> str:
         """Fa login a Ecooparts i retorna el PHPSESSID de la nova sessió.
 
-        curl-cffi amb impersonate gestiona el TLS fingerprint. Primer es fa un
-        GET a la pàgina principal per resoldre el challenge de Cloudflare i
-        obtenir el cookie cf_clearance abans del POST de login.
+        Quan hi ha solver registrat (VOTools), fa el login directament via
+        QtWebEngine (XHR amb el mateix TLS fingerprint que el challenge CF).
+        Això evita que Cloudflare bloquegi el POST des de curl-cffi/httpx.
 
-        Si el POST rep 403 (Cloudflare), reinvoca el solver una vegada i reintenta.
+        Sense solver, fa el POST directament amb curl-cffi (impersonate).
         """
+        if _cf_solver is not None:
+            sessid = self._login_via_solver(cli)
+            if sessid:
+                return sessid
+            print("[ecooparts] solver login fallat, intent directe…",
+                  file=sys.stderr)
+
         self._warmup_cloudflare(cli)
         try:
             r1 = self._do_login_post(cli)
-            if r1.status_code == 403 and _cf_solver is not None:
-                print("[ecooparts] login POST 403, reinvocant solver…",
-                      file=sys.stderr)
-                self._cf_warmed = False
-                self._warmup_cloudflare(cli)
-                r1 = self._do_login_post(cli)
             r1.raise_for_status()
         except _HTTP_ERRORS as e:
             raise EcoopartsLoginError(
@@ -391,6 +391,41 @@ class SesionEcooparts:
                 "Ecooparts: login OK però no s'ha rebut PHPSESSID.")
         self._init_grid(cli)
         return sessid
+
+    def _login_via_solver(self, cli) -> str | None:
+        """Login via solver (QtWebEngine XHR). Retorna PHPSESSID o None."""
+        print("[ecooparts] login via solver (QtWebEngine)…", file=sys.stderr)
+        cookies = _cf_solver(BASE, login=(self._username, self._password))
+        if not cookies:
+            return None
+
+        ua = cookies.pop("__cf_ua__", "")
+        login_ok = cookies.pop("__cf_login_ok__", "")
+        cookies.pop("__cf_login_text__", "")
+
+        if ua:
+            cli.headers["User-Agent"] = ua
+        for name, value in cookies.items():
+            try:
+                cli.cookies.set(name, value)
+            except Exception:  # noqa: BLE001
+                pass
+
+        sessid = cookies.get("PHPSESSID", "")
+        if login_ok and sessid:
+            print(f"[ecooparts] login solver OK, PHPSESSID={sessid[:8]}…",
+                  file=sys.stderr)
+            self._cf_warmed = True
+            self._init_grid(cli)
+            return sessid
+
+        if not login_ok:
+            print("[ecooparts] solver no ha confirmat login (__cf_login_ok__)",
+                  file=sys.stderr)
+        if not sessid:
+            print("[ecooparts] solver no ha retornat PHPSESSID",
+                  file=sys.stderr)
+        return None
 
     def cookie(self, cli) -> str:
         """Retorna un PHPSESSID vàlid. Re-loga si cal."""
