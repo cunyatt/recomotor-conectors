@@ -215,16 +215,28 @@ class TestLogin:
 # --- Tests: warmup Cloudflare amb solver ------------------------------------
 
 class TestMakeClient:
-    def test_make_client_curl_cffi_amb_solver(self):
-        """Amb solver registrat, make_client retorna curl_cffi (TLS fingerprint browser)."""
-        old = ec._cf_solver
+    def test_make_client_amb_requester(self):
+        """Amb requester registrat, make_client retorna _SolverClient."""
+        old = ec._cf_requester
         try:
-            ec.set_cf_solver(lambda url, **kw: {})
+            ec.set_cf_requester(lambda m, u, **kw: {
+                "status": 200, "content": b"", "cookies": {}})
             cli = ec.make_client()
-            assert type(cli).__module__.startswith("curl_cffi")
+            assert isinstance(cli, ec._SolverClient)
             cli.close()
         finally:
-            ec.set_cf_solver(old)
+            ec.set_cf_requester(old)
+
+    def test_make_client_curl_cffi_sense_requester(self):
+        """Sense requester, make_client retorna curl_cffi."""
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(None)
+            cli = ec.make_client()
+            assert not isinstance(cli, ec._SolverClient)
+            cli.close()
+        finally:
+            ec.set_cf_requester(old)
 
     def test_make_client_sense_solver(self):
         """Sense solver, make_client intenta curl_cffi o cau a httpx."""
@@ -235,6 +247,140 @@ class TestMakeClient:
             cli.close()
         finally:
             ec.set_cf_solver(old)
+
+
+class TestSolverClient:
+    """Tests per _SolverClient i _SolverResponse."""
+
+    def test_solver_response_text(self):
+        r = ec._SolverResponse(200, b'{"ok": true}')
+        assert r.status_code == 200
+        assert r.text == '{"ok": true}'
+        assert r.json() == {"ok": True}
+        assert r.content == b'{"ok": true}'
+
+    def test_solver_response_raise_for_status(self):
+        r = ec._SolverResponse(403, b"Forbidden")
+        with pytest.raises(ec._SolverHTTPError):
+            r.raise_for_status()
+
+    def test_solver_response_ok_no_raise(self):
+        r = ec._SolverResponse(200, b"ok")
+        r.raise_for_status()
+
+    def test_solver_client_get(self):
+        """_SolverClient.get redirigeix al requester."""
+        calls = []
+        def fake_req(method, url, **kw):
+            calls.append((method, url, kw))
+            return {"status": 200, "content": b"hola",
+                    "cookies": {"PHPSESSID": "abc"}}
+
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(fake_req)
+            cli = ec._SolverClient()
+            r = cli.get("https://ecooparts.com/test",
+                        params={"a": "1"}, headers={"X-Custom": "v"})
+            assert r.status_code == 200
+            assert r.text == "hola"
+            assert cli.cookies.get("PHPSESSID") == "abc"
+            assert len(calls) == 1
+            assert calls[0][0] == "GET"
+            assert "a=1" in calls[0][1]
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_client_post_data(self):
+        """_SolverClient.post amb data dict."""
+        calls = []
+        def fake_req(method, url, **kw):
+            calls.append((method, url, kw))
+            return {"status": 200, "content": b"ok", "cookies": {}}
+
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(fake_req)
+            cli = ec._SolverClient()
+            r = cli.post("https://ecooparts.com/ajax/test",
+                         data={"key": "val"})
+            assert r.status_code == 200
+            assert calls[0][1] == "https://ecooparts.com/ajax/test"
+            assert calls[0][2]["data"] == {"key": "val"}
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_client_post_files(self):
+        """_SolverClient.post amb files (multipart)."""
+        calls = []
+        def fake_req(method, url, **kw):
+            calls.append(kw)
+            return {"status": 200, "content": b"ok", "cookies": {}}
+
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(fake_req)
+            cli = ec._SolverClient()
+            cli.post("https://ecooparts.com/upload",
+                     data={"field": "v"},
+                     files={"f": ("test.pdf", b"%PDF-1.4", "application/pdf")})
+            assert calls[0]["files"]["f"][0] == "test.pdf"
+            assert calls[0]["data"] == {"field": "v"}
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_client_negative_status_raises(self):
+        """Si el requester retorna status negatiu, _SolverClient llença error."""
+        def bad_req(method, url, **kw):
+            return {"status": -1, "content": b"", "cookies": {}}
+
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(bad_req)
+            cli = ec._SolverClient()
+            with pytest.raises(ec._SolverHTTPError):
+                cli.get("https://ecooparts.com/fail")
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_client_context_manager(self):
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(lambda m, u, **kw: {
+                "status": 200, "content": b"", "cookies": {}})
+            with ec._SolverClient() as cli:
+                r = cli.get("https://ecooparts.com/")
+                assert r.status_code == 200
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_client_cookies_persist(self):
+        """Cookies de respostes anteriors es mantenen."""
+        call_count = [0]
+        def fake_req(method, url, **kw):
+            call_count[0] += 1
+            if call_count[0] == 1:
+                return {"status": 200, "content": b"",
+                        "cookies": {"PHPSESSID": "s1", "cf_clearance": "c1"}}
+            return {"status": 200, "content": b"",
+                    "cookies": {"PHPSESSID": "s1", "cf_clearance": "c1"}}
+
+        old = ec._cf_requester
+        try:
+            ec.set_cf_requester(fake_req)
+            cli = ec._SolverClient()
+            cli.get("https://ecooparts.com/")
+            assert cli.cookies.get("PHPSESSID") == "s1"
+            assert cli.cookies.get("cf_clearance") == "c1"
+            # Cookies es passen al requester
+            cli.get("https://ecooparts.com/data")
+            cookies_sent = fake_req  # check via calls
+        finally:
+            ec.set_cf_requester(old)
+
+    def test_solver_http_error_in_http_errors(self):
+        """_SolverHTTPError està inclòs a _HTTP_ERRORS."""
+        assert ec._SolverHTTPError in ec._HTTP_ERRORS
 
 
 class TestWarmupCfSolver:

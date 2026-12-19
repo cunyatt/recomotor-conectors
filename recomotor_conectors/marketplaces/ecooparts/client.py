@@ -44,8 +44,11 @@ except ImportError:
     class _CurlRequestException(Exception):  # noqa: N818
         """Placeholder when curl-cffi not installed; never raised."""
 
-# Errors de xarxa de httpx (tests/fallback) + curl-cffi (producció Cloudflare)
-_HTTP_ERRORS = (httpx.HTTPError, _CurlRequestException)
+class _SolverHTTPError(Exception):
+    """HTTP error from solver client (QtWebEngine XHR)."""
+
+
+_HTTP_ERRORS = (httpx.HTTPError, _CurlRequestException, _SolverHTTPError)
 
 BASE = "https://ecooparts.com"
 _LOGIN_POST_URL = f"{BASE}/ajax/aj_login_usuario.php"
@@ -82,6 +85,111 @@ def set_cf_solver(solver) -> None:
     """
     global _cf_solver
     _cf_solver = solver
+
+
+_cf_requester = None
+
+
+def set_cf_requester(requester) -> None:
+    """Registra un requester que fa peticions HTTP via QtWebEngine XHR.
+
+    ``requester(method, url, **kw) -> dict`` amb claus ``status`` (int),
+    ``content`` (bytes), ``cookies`` (dict[str, str]).
+    ``None`` desregistra.
+    """
+    global _cf_requester
+    _cf_requester = requester
+
+
+class _SolverResponse:
+    """Resposta HTTP del solver QtWebEngine, compatible amb httpx/curl-cffi."""
+
+    __slots__ = ("status_code", "text", "content")
+
+    def __init__(self, status_code: int, content: bytes):
+        self.status_code = status_code
+        self.content = content
+        self.text = content.decode("utf-8", errors="replace")
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise _SolverHTTPError(
+                f"HTTP Error {self.status_code}: {self.text[:200]}")
+
+    def json(self) -> object:
+        return json.loads(self.text)
+
+
+class _SolverCookieJar:
+    """Cookie jar minimal per _SolverClient."""
+
+    def __init__(self) -> None:
+        self._jar: dict[str, str] = {}
+
+    def set(self, name: str, value: str, **_kw) -> None:
+        self._jar[name] = value
+
+    def get(self, name: str, default: str = "") -> str:
+        return self._jar.get(name, default)
+
+    def items(self):
+        return self._jar.items()
+
+
+class _SolverClient:
+    """Client HTTP que enruta peticions via QtWebEngine XHR.
+
+    Quan està registrat un ``cf_requester``, ``make_client()`` retorna una
+    instància d'aquesta classe.  Totes les peticions HTTP es fan des de dins
+    la pàgina QtWebEngine (XHR), amb el mateix TLS fingerprint que el
+    challenge de Cloudflare — bypass complet.
+    """
+
+    def __init__(self, timeout: float = 30.0) -> None:
+        self.cookies = _SolverCookieJar()
+        self.headers: dict[str, str] = {"Accept-Language": "es-ES,es;q=0.9"}
+        self._timeout = timeout
+
+    def get(self, url: str, *, headers=None, params=None,
+            timeout=None, **_kw) -> _SolverResponse:
+        return self._request("GET", url, headers=headers, params=params,
+                             timeout=timeout)
+
+    def post(self, url: str, *, data=None, headers=None, params=None,
+             files=None, timeout=None, **_kw) -> _SolverResponse:
+        return self._request("POST", url, data=data, headers=headers,
+                             params=params, files=files, timeout=timeout)
+
+    def _request(self, method: str, url: str, *, data=None, headers=None,
+                 params=None, files=None, timeout=None) -> _SolverResponse:
+        from urllib.parse import urlencode
+        if params:
+            sep = "&" if "?" in url else "?"
+            url = url + sep + urlencode(params)
+        merged = dict(self.headers)
+        if headers:
+            merged.update(headers)
+        result = _cf_requester(
+            method, url, data=data, headers=merged, files=files,
+            cookies=dict(self.cookies.items()),
+            timeout=timeout or self._timeout)
+        if result["status"] < 0:
+            raise _SolverHTTPError(
+                f"XHR error (status {result['status']})")
+        resp = _SolverResponse(result["status"], result["content"])
+        for name, value in result.get("cookies", {}).items():
+            self.cookies.set(name, value)
+        return resp
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        pass
+
+    def close(self) -> None:
+        pass
+
 
 # URLs de seguiment per transportista_id de VO (confirmades reals 17/09/2026).
 # id=22 DHL Parcel, id=39 DHL Express (URL diferent), id=28 DB Schenker (ara DSV).
@@ -153,14 +261,15 @@ def _session_path() -> Path:
 def make_client(timeout: float = 30.0):
     """Client HTTP per Ecooparts amb bypass de Cloudflare.
 
-    Usa curl-cffi (impersonate Chrome) per tenir un TLS fingerprint
-    de navegador real. Amb solver registrat (VOTools), el login es fa
-    directament via QtWebEngine (XHR) per evitar que Cloudflare bloquegi
-    el POST des d'un client HTTP de Python.
+    Amb requester registrat (VOTools), retorna un ``_SolverClient`` que
+    enruta TOTES les peticions via QtWebEngine XHR (mateix TLS fingerprint
+    que el challenge CF — bypass complet de Cloudflare).
 
-    Fallback a httpx si curl-cffi no és disponible.
+    Sense requester, usa curl-cffi (impersonate Chrome) amb fallback a httpx.
     Usar com a context manager: ``with ec.make_client() as cli:``
     """
+    if _cf_requester is not None:
+        return _SolverClient(timeout=timeout)
     try:
         from curl_cffi.requests import Session
         sess = Session(impersonate="chrome136", timeout=timeout)
