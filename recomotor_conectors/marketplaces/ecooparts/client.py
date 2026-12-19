@@ -160,7 +160,7 @@ def make_client(timeout: float = 30.0):
     """
     if _cf_solver is not None:
         return httpx.Client(
-            timeout=timeout,
+            timeout=timeout, follow_redirects=True,
             headers={"User-Agent": _UA_FALLBACK, **_HEADERS_EXTRA})
     try:
         from curl_cffi.requests import Session
@@ -169,7 +169,7 @@ def make_client(timeout: float = 30.0):
         return sess
     except ImportError:
         return httpx.Client(
-            timeout=timeout,
+            timeout=timeout, follow_redirects=True,
             headers={"User-Agent": _UA_FALLBACK, **_HEADERS_EXTRA})
 
 
@@ -250,8 +250,7 @@ class SesionEcooparts:
         if getattr(self, "_cf_warmed", False):
             return
         try:
-            r = cli.get(BASE, headers=_HEADERS_EXTRA, allow_redirects=True,
-                        timeout=_TIMEOUT)
+            r = cli.get(BASE, headers=_HEADERS_EXTRA, timeout=_TIMEOUT)
             if r.status_code in (403, 503) and _cf_solver is not None:
                 print(f"[ecooparts] CF challenge (HTTP {r.status_code}), "
                       "invocant solver…", file=sys.stderr)
@@ -273,7 +272,7 @@ class SesionEcooparts:
                           file=sys.stderr)
                     if has_cf:
                         r2 = cli.get(BASE, headers=_HEADERS_EXTRA,
-                                     allow_redirects=True, timeout=_TIMEOUT)
+                                     timeout=_TIMEOUT)
                         print(f"[ecooparts] retry post-solver: HTTP {r2.status_code}",
                               file=sys.stderr)
                 else:
@@ -316,7 +315,6 @@ class SesionEcooparts:
             cli.get(_BACKOFFICE_PED_URL,
                     params={"pag": "ped"},
                     headers=_HEADERS_BASE,
-                    allow_redirects=True,
                     timeout=_TIMEOUT)
         except Exception:  # noqa: BLE001
             pass
@@ -366,7 +364,6 @@ class SesionEcooparts:
                     "Origin": BASE,
                     "x-requested-with": "XMLHttpRequest",
                 },
-                allow_redirects=True,
                 timeout=_TIMEOUT)
             r1.raise_for_status()
         except _HTTP_ERRORS as e:

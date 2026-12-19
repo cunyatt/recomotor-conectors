@@ -281,14 +281,15 @@ class TestSessioCache:
 
         assert not sesion._validated
         cli, transport = _cli_mock([
-            _resp_json({"rows": [], "records": 0}),  # validació → JSON
+            _resp_text("OK"),                         # warmup GET a BASE
+            _resp_json({"rows": [], "records": 0}),   # validació → JSON
         ])
         with patch.object(sesion, "_cargar_cache", return_value=""):
             cookie = sesion.cookie(cli)
 
         assert cookie == "sessid_bona"
         assert sesion._validated
-        assert len(transport.peticions) == 1
+        assert len(transport.peticions) == 2
 
     def test_sessio_caducada_fa_reloga(self):
         """data.php retorna HTML (sessió caducada) → re-login automàtic."""
