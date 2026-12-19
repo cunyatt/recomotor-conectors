@@ -156,6 +156,29 @@ class TestLogin:
 
 # --- Tests: warmup Cloudflare amb solver ------------------------------------
 
+class TestMakeClient:
+    def test_make_client_httpx_amb_solver(self):
+        """Amb solver registrat, make_client retorna httpx (sense TLS fingerprinting)."""
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(lambda url: {})
+            cli = ec.make_client()
+            assert isinstance(cli, httpx.Client)
+            cli.close()
+        finally:
+            ec.set_cf_solver(old)
+
+    def test_make_client_sense_solver(self):
+        """Sense solver, make_client intenta curl_cffi o cau a httpx."""
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(None)
+            cli = ec.make_client()
+            cli.close()
+        finally:
+            ec.set_cf_solver(old)
+
+
 class TestWarmupCfSolver:
     def test_solver_cridat_si_403(self):
         """Si el warmup GET rep 403, crida el solver i injecta cookies."""
@@ -163,7 +186,9 @@ class TestWarmupCfSolver:
         mock_cli = MagicMock()
         r403 = MagicMock()
         r403.status_code = 403
-        mock_cli.get.return_value = r403
+        r200 = MagicMock()
+        r200.status_code = 200
+        mock_cli.get.side_effect = [r403, r200]
 
         called = []
         def fake_solver(url):
@@ -176,6 +201,7 @@ class TestWarmupCfSolver:
             sesion._warmup_cloudflare(mock_cli)
             assert called == [ec.BASE]
             assert mock_cli.cookies.set.call_count == 2
+            assert mock_cli.get.call_count == 2
         finally:
             ec.set_cf_solver(old)
 
@@ -186,7 +212,9 @@ class TestWarmupCfSolver:
         mock_cli.headers = {}
         r403 = MagicMock()
         r403.status_code = 403
-        mock_cli.get.return_value = r403
+        r200 = MagicMock()
+        r200.status_code = 200
+        mock_cli.get.side_effect = [r403, r200]
 
         solver_ua = "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/120.0"
         def fake_solver(url):
