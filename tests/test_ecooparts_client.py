@@ -138,6 +138,46 @@ class TestLogin:
         with pytest.raises(ec.EcoopartsLoginError, match="PHPSESSID"):
             sesion._login(mock_cli)
 
+    def test_login_retry_on_403_with_solver(self):
+        """Si el POST de login rep 403 i hi ha solver, reinvoca i reintenta."""
+        sesion = object.__new__(ec.SesionEcooparts)
+        sesion._username = "u"
+        sesion._password = "p"
+        sesion._grid_initialized = False
+
+        r403_post = MagicMock()
+        r403_post.status_code = 403
+
+        r_ok = _mock_resp_login("sessid_retry", text="&usuario=TEST")
+
+        # GET responses: warmup1 returns 200 (no solver), warmup2 returns
+        # 403 (solver triggered), solver retry returns 200, then _init_grid GET
+        r200_get = MagicMock(); r200_get.status_code = 200
+        r403_get = MagicMock(); r403_get.status_code = 403
+        r200_get2 = MagicMock(); r200_get2.status_code = 200
+        r200_grid = MagicMock(); r200_grid.status_code = 200
+
+        mock_cli = MagicMock()
+        mock_cli.headers = {}
+        mock_cli.get.side_effect = [r200_get, r403_get, r200_get2, r200_grid]
+        mock_cli.post.side_effect = [r403_post, r_ok]
+        mock_cli.cookies.get = lambda k, d="": "sessid_retry" if k == "PHPSESSID" else d
+
+        solver_calls = []
+        def fake_solver(url):
+            solver_calls.append(url)
+            return {"cf_clearance": "abc"}
+
+        old = ec._cf_solver
+        try:
+            ec.set_cf_solver(fake_solver)
+            resultat = sesion._login(mock_cli)
+            assert resultat == "sessid_retry"
+            assert mock_cli.post.call_count == 2
+            assert len(solver_calls) == 1
+        finally:
+            ec.set_cf_solver(old)
+
     def test_login_fallat_sense_usuario(self):
         sesion = object.__new__(ec.SesionEcooparts)
         sesion._username = "u"
