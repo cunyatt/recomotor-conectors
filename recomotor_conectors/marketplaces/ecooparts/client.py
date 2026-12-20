@@ -173,7 +173,7 @@ class _SolverClient:
             method, url, data=data, headers=merged, files=files,
             cookies=dict(self.cookies.items()),
             timeout=timeout or self._timeout)
-        if result["status"] < 0:
+        if result["status"] <= 0:
             raise _SolverHTTPError(
                 f"XHR error (status {result['status']})")
         resp = _SolverResponse(result["status"], result["content"])
