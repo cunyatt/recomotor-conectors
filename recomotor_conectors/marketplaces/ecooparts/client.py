@@ -169,6 +169,9 @@ class _SolverClient:
         merged = dict(self.headers)
         if headers:
             merged.update(headers)
+        if data is not None and files is None:
+            if not any(k.lower() == "content-type" for k in merged):
+                merged["Content-Type"] = "application/x-www-form-urlencoded"
         result = _cf_requester(
             method, url, data=data, headers=merged, files=files,
             cookies=dict(self.cookies.items()),
