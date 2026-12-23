@@ -137,12 +137,11 @@ class _SolverCookieJar:
 
 
 class _SolverClient:
-    """Client HTTP que enruta peticions via QtWebEngine XHR.
+    """Client HTTP que enruta peticions via fetch dins la pàgina QtWebEngine.
 
-    Quan està registrat un ``cf_requester``, ``make_client()`` retorna una
-    instància d'aquesta classe.  Totes les peticions HTTP es fan des de dins
-    la pàgina QtWebEngine (XHR), amb el mateix TLS fingerprint que el
-    challenge de Cloudflare — bypass complet.
+    Quan ``cf_requester`` està registrat, ``make_client()`` retorna això i
+    totes les peticions surten del mateix navegador que va resoldre el
+    challenge: empremta TLS, UA i ``cf_clearance`` coincideixen sempre.
     """
 
     def __init__(self, timeout: float = 30.0) -> None:
@@ -178,7 +177,7 @@ class _SolverClient:
             timeout=timeout or self._timeout)
         if result["status"] <= 0:
             raise _SolverHTTPError(
-                f"XHR error (status {result['status']})")
+                result.get("error") or f"XHR error (status {result['status']})")
         resp = _SolverResponse(result["status"], result["content"])
         for name, value in result.get("cookies", {}).items():
             self.cookies.set(name, value)
@@ -264,12 +263,11 @@ def _session_path() -> Path:
 def make_client(timeout: float = 30.0):
     """Client HTTP per Ecooparts amb bypass de Cloudflare.
 
-    Amb requester registrat (VOTools), retorna un ``_SolverClient`` que
-    enruta TOTES les peticions via QtWebEngine XHR (mateix TLS fingerprint
-    que el challenge CF — bypass complet de Cloudflare).
+    Amb ``cf_requester`` registrat (VOTools), retorna un ``_SolverClient``
+    que enruta totes les peticions pel navegador del solver.
 
-    Sense requester, usa curl-cffi (impersonate Chrome) amb fallback a httpx.
-    Usar com a context manager: ``with ec.make_client() as cli:``
+    Sense requester (CLI, tests), usa curl-cffi amb ``impersonate`` i
+    fallback a httpx.
     """
     if _cf_requester is not None:
         return _SolverClient(timeout=timeout)
@@ -358,6 +356,8 @@ class SesionEcooparts:
         obtenir ``cf_clearance`` + UA, els injecta al client httpx, i
         reintenta el GET per verificar que funcionen.
         """
+        if _cf_requester is not None:
+            return
         if getattr(self, "_cf_warmed", False):
             return
         try:
